@@ -92,6 +92,17 @@ export interface HttpAgentOptions {
 	publicNetworkOnly?: boolean;
 }
 
+export interface ClipboardSnapshot {
+	readText: ()=> Promise<string>;
+	readHTML: ()=> Promise<string>;
+	readImage: ()=> Promise<Blob|null>;
+	availableFormats: ()=> string[];
+}
+
+const hasBrowserClipboardApi = () => {
+	return typeof navigator === 'object' && navigator.clipboard;
+};
+
 let isTestingEnv_ = false;
 
 // We need to ensure that there's only one instance of React being used by all
@@ -539,6 +550,69 @@ const shim = {
 	clearTimeout: (_id: any): void => {
 		throw new Error('Not implemented');
 	},
+
+	focusedWindow: typeof window !== 'undefined' ? (window as Window) : undefined,
+	clipboard: {
+		write: async ({ html, text }: { html: string; text: string }) => {
+			if (hasBrowserClipboardApi()) {
+				await shim.focusedWindow.navigator.clipboard.write([
+					new ClipboardItem({ 'text/html': html, 'text/plain': text }),
+				]);
+			} else {
+				throw new Error('Not implemented: clipboard.writeHTML');
+			}
+		},
+		writeText: async (text: string) => {
+			if (hasBrowserClipboardApi()) {
+				await shim.focusedWindow.navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]);
+			} else {
+				throw new Error('Not implemented: clipboard.writeHTML');
+			}
+		},
+		writeImage: async (image: Blob) => {
+			if (hasBrowserClipboardApi()) {
+				await shim.focusedWindow.navigator.clipboard.write([new ClipboardItem({ [image.type]: image })]);
+			} else {
+				throw new Error('Not implemented: clipboard.writeImage');
+			}
+		},
+		readText: async () => (await shim.clipboard.read()).readText(),
+		readHTML: async () => (await shim.clipboard.read()).readHTML(),
+		read: async (): Promise<ClipboardSnapshot> => {
+			if (hasBrowserClipboardApi()) {
+				const data = await shim.focusedWindow.navigator.clipboard.read();
+				const blobByType = async (mime: string|RegExp) => {
+					const typeMatches = (type: string) => {
+						if (typeof mime === 'string') return type === mime;
+						return type.match(mime);
+					};
+					const item = data.find(item => item.types.some(typeMatches));
+					if (!item) return undefined;
+
+					const firstMatchingType = item.types.find(typeMatches);
+					return await item?.getType(firstMatchingType);
+				};
+				const readTypeAsText = async (type: string) => {
+					const blob = await blobByType(type);
+					return await blob?.text();
+				};
+
+				return {
+					readText: () => readTypeAsText('text/plain'),
+					readHTML: () => readTypeAsText('text/html'),
+					readImage: async () => {
+						const blob = await blobByType(/^image\//);
+						if (!blob) return null;
+						return blob;
+					},
+					availableFormats: ()=> data.flatMap(item => item.types),
+				};
+			} else {
+				throw new Error('Not implemented: clipboard.read');
+			}
+		},
+	},
+
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- See clearTimeout
 	clearInterval: (_id: any): void => {

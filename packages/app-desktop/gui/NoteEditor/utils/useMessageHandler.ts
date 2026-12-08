@@ -8,6 +8,7 @@ import ResourceFetcher from '@joplin/lib/services/ResourceFetcher';
 import { reg } from '@joplin/lib/registry';
 import bridge from '../../../services/bridge';
 import { resolveContextMenuItemType } from './contextMenuUtils';
+import shim from '@joplin/lib/shim';
 
 export default function useMessageHandler(
 	scrollWhenReadyRef: RefObject<ScrollOptions|null>,
@@ -47,6 +48,7 @@ export default function useMessageHandler(
 		} else if (msg === 'contextMenu') {
 			const resourceId = arg0.resourceId;
 			const itemType = await resolveContextMenuItemType(arg0 && arg0.type, resourceId);
+			const clipboard = await shim.clipboard.read();
 			const menu = await contextMenu({
 				itemType,
 				resourceId: resourceId,
@@ -56,6 +58,7 @@ export default function useMessageHandler(
 				textToCopy: arg0.textToCopy,
 				linkToCopy: arg0.linkToCopy || null,
 				htmlToCopy: '',
+				clipboardAvailableFormats: clipboard.availableFormats(),
 				insertContent: () => { console.warn('insertContent() not implemented'); },
 				fireEditorEvent: () => { console.warn('fireEditorEvent() not implemented'); },
 				htmlToMd,

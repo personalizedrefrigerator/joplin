@@ -20,6 +20,7 @@ import type { MenuItem as MenuItemType } from 'electron';
 import isItemId from '@joplin/lib/models/utils/isItemId';
 import { WindowIdContext } from '../../../../NewWindowOrIFrame';
 import Logger from '@joplin/utils/Logger';
+import shim from '@joplin/lib/shim';
 
 const logger = Logger.create('useContextMenu');
 
@@ -64,6 +65,8 @@ export default function(editor: Editor, plugins: PluginStates, dispatch: Dispatc
 				itemType = ContextMenuItemType.Text;
 			}
 
+			const clipboard = await shim.clipboard.read();
+
 			contextMenuActionOptions.current = {
 				itemType,
 				resourceId,
@@ -73,6 +76,7 @@ export default function(editor: Editor, plugins: PluginStates, dispatch: Dispatc
 				linkToOpen: linkUrl,
 				textToCopy: null,
 				htmlToCopy: editor.selection ? editor.selection.getContent() : '',
+				clipboardAvailableFormats: clipboard.availableFormats(),
 				insertContent: (content: string) => {
 					editor.insertContent(content);
 				},

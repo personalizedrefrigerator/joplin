@@ -17,6 +17,7 @@ import isItemId from '@joplin/lib/models/utils/isItemId';
 import { extractResourceUrls } from '@joplin/lib/urlUtils';
 import { WindowIdContext } from '../../../../NewWindowOrIFrame';
 import Logger from '@joplin/utils/Logger';
+import shim from '@joplin/lib/shim';
 
 const logger = Logger.create('useContextMenu');
 
@@ -185,6 +186,7 @@ const useContextMenu = (props: ContextMenuProps) => {
 			const baseType = type === 'image' ? ContextMenuItemType.Image : ContextMenuItemType.Resource;
 			const itemType = await resolveContextMenuItemType(baseType, resourceId);
 			const isReadOnly = editorRef.current?.editor?.state.readOnly ?? false;
+			const clipboard = await shim.clipboard.read();
 			const contextMenuOptions: ContextMenuOptions = {
 				itemType,
 				resourceId,
@@ -194,6 +196,7 @@ const useContextMenu = (props: ContextMenuProps) => {
 				linkToOpen: null,
 				textToCopy: null,
 				htmlToCopy: null,
+				clipboardAvailableFormats: clipboard.availableFormats(),
 				insertContent: () => { editorRef.current?.insertText(''); },
 				isReadOnly,
 				fireEditorEvent: () => {},

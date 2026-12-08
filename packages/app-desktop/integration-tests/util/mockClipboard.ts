@@ -13,6 +13,22 @@ const mockClipboard = async (electronApp: ElectronApplication, clipboardText: st
 		clipboard.readText = () => {
 			return clipboardText;
 		};
+
+		navigator.clipboard.read = async () => {
+			return [new ClipboardItem({ 'text/plain': clipboardText })];
+		};
+		navigator.clipboard.readText = async () => clipboardText;
+		navigator.clipboard.write = async (clipboardData) => {
+			const blob = await clipboardData
+				.find(data => data.types.includes('text/plain'))
+				?.getType('text/plain');
+			if (blob) {
+				clipboardText = await blob.text();
+			}
+		};
+		navigator.clipboard.writeText = async (text) => {
+			clipboardText = text;
+		};
 	}, clipboardText);
 
 	return {

@@ -22,6 +22,7 @@ import AppDialogs from './AppDialogs';
 import PopupNotificationList from '../PopupNotification/PopupNotificationList';
 
 import PluginManager from '@joplin/lib/services/PluginManager';
+import shim from '@joplin/lib/shim';
 
 interface Props {
 	dispatch: Dispatch;
@@ -64,6 +65,7 @@ const useSyncActiveWindow = (containerWindow: Window|null) => {
 
 		const onFocusCallback = () => {
 			dialogs.setActiveWindow(containerWindow);
+			shim.focusedWindow = containerWindow;
 		};
 		if (containerWindow.document.hasFocus()) {
 			onFocusCallback();
