@@ -3,16 +3,16 @@ import { ElectronApplication, Page } from '@playwright/test';
 import { mkdir, pathExists, writeFile } from 'fs-extra';
 import { dirname, join } from 'path';
 
+// Supported by Electron, but not included in TypeScript's types for the current "target"
+declare const Uint8Array: {
+	new (buffer: ArrayBuffer): { toBase64(): string };
+};
+
 type Options = {
 	snapshotName: string;
 	mainWindow: Page;
 	electronApp: ElectronApplication;
 };
-
-interface ExtendedUint8Array extends Uint8Array {
-	// Supported by Electron, but not yet in TypeScript's declared types
-	toBase64(): string;
-}
 
 interface RawSerializedFile {
 	type: string;
@@ -26,14 +26,33 @@ interface SerializedFileRef {
 	ref: number;
 }
 
-interface BrowserClipboardSnapshot<SerializedFile = SerializedFileRef> {
+interface RawBrowserClipboardSnapshot {
 	dropEffect: string;
-	files: SerializedFile[];
+	files: RawSerializedFile[];
 	items: {
 		type: string;
 		kind: string;
-		text: string|undefined;
-		file: SerializedFile|undefined;
+		text?: string;
+		file?: RawSerializedFile;
+	}[];
+}
+
+interface RawElectronClipboardSnapshotItem {
+	type: string;
+	// Undefined if omitted from the snapshot
+	data?: string;
+}
+
+interface BrowserClipboardSnapshot {
+	dropEffect: string;
+	files: SerializedFileRef[];
+	items: {
+		type: string;
+		kind: string;
+		// Set for items with kind: 'string'
+		ref?: number;
+		// Set for items with kind: 'file'
+		file?: SerializedFileRef;
 	}[];
 }
 
@@ -42,13 +61,21 @@ type ElectronClipboardSnapshotItem = {
 	ref: number;
 } | { type: string; omitted: true };
 
+type Payload = `text:${string}`|`base64:${string}`;
+
 export interface ClipboardSnapshot {
 	label: string;
 	versions: { electron: string; os: string };
 	browser: BrowserClipboardSnapshot;
 	electron: ElectronClipboardSnapshotItem[][];
-	files: string[];
+	// Each `ref` is an index in this array
+	payloads: Payload[];
 }
+
+// Office includes paths to temporary files (and thus the current username) in copied HTML
+const anonymizeFileUrls = (text: string) => {
+	return text.replace(/(file:\/\/\/(?:[a-z]:\/)?(?:Users|home)\/)[^/"']+/gi, '$1username');
+};
 
 const saveClipboardSnapshot = async (name: string, snapshot: ClipboardSnapshot) => {
 	const snapshotDirectory = join(dirname(__dirname), 'resources', 'clipboard-snapshots');
@@ -67,7 +94,8 @@ const saveClipboardSnapshot = async (name: string, snapshot: ClipboardSnapshot) 
 	);
 };
 
-const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: Options) => {
+// Reads the clipboard data that the browser provides to paste events
+const readBrowserClipboard = async (mainWindow: Page): Promise<RawBrowserClipboardSnapshot> => {
 	await mainWindow.evaluate(() => {
 		const input = document.createElement('textarea');
 		input.style.zIndex = '99';
@@ -83,7 +111,7 @@ const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: 
 			const serializeFile = async (f: File|null): Promise<RawSerializedFile> => (f ? {
 				type: f.type,
 				name: f.name,
-				data: (await f.bytes() as ExtendedUint8Array).toBase64(),
+				data: new Uint8Array(await f.arrayBuffer()).toBase64(),
 			} : null);
 
 			const serializeDataTransferItem = async (item: DataTransferItem) => {
@@ -126,30 +154,29 @@ const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: 
 
 	const input = mainWindow.locator('#copy-paste-test-input');
 	await input.press('ControlOrMeta+v');
+	await expect(input).toHaveValue(/^\{/); // should be filled
+	return JSON.parse(await input.inputValue());
+};
 
-	const rawElectronData = await electronApp.evaluate(async ({ clipboard }) => {
-		const items = await clipboard.read();
-		const result = [];
-		for (const item of items) {
-			const resultItem = [];
+// Reads the clipboard data that Electron's clipboard API provides to the main process
+const readElectronClipboard = (electronApp: ElectronApplication) => {
+	return electronApp.evaluate(async ({ clipboard }) => {
+		const result: RawElectronClipboardSnapshotItem[][] = [];
+		for (const item of await clipboard.read()) {
+			const resultItem: RawElectronClipboardSnapshotItem[] = [];
 			for (const type of item.types) {
+				// `electron application/` items can include private data unrelated to the main
+				// clipboard content:
 				if (type.startsWith('electron application/')) {
-					// `electron application/` items can include private data unrelated to the main
-					// clipboard content:
-					resultItem.push({
-						type,
-						omitted: true as const,
-						data: undefined as string|undefined,
-					});
+					resultItem.push({ type });
 					continue;
 				}
 				const data = await item.getType(type);
 				if (!(data instanceof Blob)) continue;
 
-				const bytes = await data.bytes();
 				resultItem.push({
 					type,
-					data: (bytes as ExtendedUint8Array).toBase64(),
+					data: new Uint8Array(await data.arrayBuffer()).toBase64(),
 				});
 			}
 
@@ -157,57 +184,53 @@ const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: 
 		}
 		return result;
 	});
-	const electronData = [];
-	const files: string[] = [];
+};
 
-	const fileToRef = <T extends { data: string; type: string }> (file: T) => {
-		let data = file.data;
-		if (file.type.startsWith('text/')) {
-			data = `text:${Buffer.from(data, 'base64').toString('utf-8')}`;
-		} else {
-			data = `base64:${data}`;
-		}
+// Stores identical clipboard data only once
+const createPayloadStore = () => {
+	const payloads: Payload[] = [];
 
-		let ref = files.indexOf(data);
-		if (ref === -1) {
-			ref = files.length;
-			files.push(data);
-		}
-		const result = {
-			...file,
-			ref,
-		};
-		delete result.data;
-		return result;
+	const payloadToRef = (payload: Payload) => {
+		const existingIndex = payloads.indexOf(payload);
+		if (existingIndex !== -1) return existingIndex;
+		return payloads.push(payload) - 1;
 	};
-	for (const entry of rawElectronData) {
-		const items = [];
-		for (const item of entry) {
-			if (item.omitted) {
-				items.push({ type: item.type, omitted: true as const });
-			} else {
-				items.push(fileToRef(item));
-			}
+	const textToRef = (text: string) => payloadToRef(`text:${anonymizeFileUrls(text)}`);
+	const base64ToRef = (type: string, data: string) => {
+		if (type.startsWith('text/')) {
+			return textToRef(Buffer.from(data, 'base64').toString('utf-8'));
 		}
-		electronData.push(items);
-	}
+		return payloadToRef(`base64:${data}`);
+	};
+	const fileToRef = ({ type, name, data }: RawSerializedFile) => (
+		{ type, name, ref: base64ToRef(type, data) }
+	);
 
-	await expect(input).toHaveValue(/^\{/); // should be filled
-	const rawBrowserData: BrowserClipboardSnapshot<RawSerializedFile> = JSON.parse(await input.inputValue());
+	return { payloads, textToRef, base64ToRef, fileToRef };
+};
+
+const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: Options) => {
+	const rawBrowserData = await readBrowserClipboard(mainWindow);
+	const rawElectronData = await readElectronClipboard(electronApp);
+
+	const { payloads, textToRef, base64ToRef, fileToRef } = createPayloadStore();
+
+	const electronData = rawElectronData.map(item => {
+		return item.map(({ type, data }): ElectronClipboardSnapshotItem => {
+			if (data === undefined) return { type, omitted: true };
+			return { type, ref: base64ToRef(type, data) };
+		});
+	});
 	const browserData: BrowserClipboardSnapshot = {
 		dropEffect: rawBrowserData.dropEffect,
-		files: [],
-		items: [],
+		files: rawBrowserData.files.map(fileToRef),
+		items: rawBrowserData.items.map(({ type, kind, text, file }) => ({
+			type,
+			kind,
+			ref: text !== undefined ? textToRef(text) : undefined,
+			file: file ? fileToRef(file) : undefined,
+		})),
 	};
-	for (const file of rawBrowserData.files) {
-		browserData.files.push(fileToRef(file));
-	}
-	for (const item of rawBrowserData.items) {
-		browserData.items.push({
-			...item,
-			file: item.file ? fileToRef(item.file) : undefined,
-		});
-	}
 
 	await saveClipboardSnapshot(snapshotName, {
 		label: `${snapshotName} (${new Date().getFullYear()}-${new Date().getMonth() + 1})`,
@@ -217,7 +240,7 @@ const takeClipboardSnapshot = async ({ mainWindow, electronApp, snapshotName }: 
 		})),
 		browser: browserData,
 		electron: electronData,
-		files,
+		payloads,
 	});
 };
 

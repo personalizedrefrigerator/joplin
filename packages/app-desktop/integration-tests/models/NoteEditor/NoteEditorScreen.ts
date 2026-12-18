@@ -149,13 +149,16 @@ export default class NoteEditorScreen {
 		await setSettingValue(electronApp, this.page_, 'editor.inlineRendering', false);
 	}
 
-	public async expectToHaveText(expected: string|RegExp) {
+	public async expectToHaveText(
+		expected: string|RegExp,
+		normalize: (text: string)=> string = (text => text),
+	) {
 		// expect(...).toHaveText can fail in the Rich Text Editor (perhaps due to frame locators).
 		// Using expect.poll refreshes the locator on each attempt, which seems to prevent flakiness.
 		const expectResult = expect.poll(
 			// Use .innerText: textContent doesn't handle line breaks correctly in the CodeMirror
 			// editor.
-			async () => (await this.contentLocator_()).innerText(),
+			async () => normalize(await (await this.contentLocator_()).innerText()),
 		);
 		// Allow `expected` to be either an exact match (a string) or a pattern
 		if (typeof expected === 'string') {
