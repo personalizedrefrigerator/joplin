@@ -4,10 +4,29 @@ import mockClipboard from './util/mockClipboard';
 import mockContextMenu from './util/mockContextMenu';
 import setFilePickerResponse from './util/setFilePickerResponse';
 import { join } from 'path';
+import takeClipboardSnapshot from './tools/takeClipboardSnapshot';
 
 const testImagePath = join(__dirname, 'resources', 'test.png');
 
 test.describe('clipboard', () => {
+	const snapshotName = '';
+	if (snapshotName) {
+		test('tools: take a clipboard snapshot', async ({ mainWindow, electronApp }) => {
+			if (process.env.CI) {
+				throw new Error('Refusing to run in CI. Was this test accidentally committed?');
+			}
+
+			await takeClipboardSnapshot({
+				mainWindow,
+				electronApp,
+				snapshotName,
+			});
+			throw new Error(
+				'Snapshot written successfully. Be sure to check the output for file URLs that need to be anonymized. (Don\'t commit with this test enabled!)',
+			);
+		});
+	}
+
 	test('should support cut, copy and paste from the context menu of text inputs', async ({ mainWindow, electronApp }) => {
 		const mainScreen = await new MainScreen(mainWindow).setup();
 		await mainScreen.createNewNote('Test note');
