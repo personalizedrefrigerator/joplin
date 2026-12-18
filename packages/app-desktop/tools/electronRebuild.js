@@ -25,7 +25,7 @@ async function main() {
 	// wrong one. However it means it will have to be manually upgraded for each
 	// new Electron release. Some ABI map there:
 	// https://github.com/electron/node-abi/blob/main/abi_registry.json
-	const forceAbiArgs = '--force-abi 146';
+	const forceAbiArgs = '--force-abi 150';
 
 	if (isWindows() && isArm64()) {
 		// As for macOS arm64 below, keytar needs its own pass or
