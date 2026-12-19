@@ -6,4 +6,8 @@ export enum ErrorCode {
 	UnsupportedMimeType = 'unsupportedMimeType',
 	MustUpgradeApp = 'mustUpgradeApp',
 	DownloadLimiter = 'downloadLimiter',
+	Cancelled = 'cancelled',
+	NoteLockKeyConflict = 'noteLockKeyConflict',
+	MalformedItem = 'malformedItem',
+	PlaintextUploadNotConfirmed = 'plaintextUploadNotConfirmed',
 }

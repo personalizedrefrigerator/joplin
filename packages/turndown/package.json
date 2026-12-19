@@ -1,7 +1,7 @@
 {
   "name": "@joplin/turndown",
   "description": "A library that converts HTML to Markdown",
-  "version": "4.0.82",
+  "version": "4.0.89",
   "author": "Dom Christie",
   "main": "lib/turndown.cjs.js",
   "publishConfig": {
@@ -9,12 +9,12 @@
   },
   "browser": "lib/turndown.browser.cjs.js",
   "dependencies": {
-    "@adobe/css-tools": "4.4.4",
+    "@adobe/css-tools": "4.5.0",
     "@mixmark-io/domino": "2.2.0",
     "html-entities": "1.4.0"
   },
   "devDependencies": {
-    "@rollup/plugin-commonjs": "28.0.9",
+    "@rollup/plugin-commonjs": "29.0.3",
     "@rollup/plugin-node-resolve": "16.0.3",
     "@rollup/plugin-replace": "6.0.3",
     "browserify": "14.5.0",
@@ -34,7 +34,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/laurent22/joplin.git",
+    "url": "git+https://github.com/laurent22/joplin.git",
     "directory": "packages/turndown"
   },
   "scripts": {
@@ -46,6 +46,5 @@
     "build-test": "browserify test/turndown-test.js --outfile test/turndown-test.browser.js",
     "build": "npm run build-cjs",
     "prepare": "npm run build"
-  },
-  "gitHead": "05a29b450962bf05a8642bbd39446a1f679a96ba"
+  }
 }

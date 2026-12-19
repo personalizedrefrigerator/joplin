@@ -3,12 +3,12 @@ import Setting from '@joplin/lib/models/Setting';
 import SyncTargetRegistry from '@joplin/lib/SyncTargetRegistry';
 import MigrationHandler from '@joplin/lib/services/synchronizer/MigrationHandler';
 import ResourceFetcher from '@joplin/lib/services/ResourceFetcher';
-import Synchronizer from '@joplin/lib/Synchronizer';
+import Synchronizer, { SyncStartOptions } from '@joplin/lib/Synchronizer';
 import { masterKeysWithoutPassword } from '@joplin/lib/services/e2ee/utils';
 import { appTypeToLockType } from '@joplin/lib/services/synchronizer/LockHandler';
-const BaseCommand = require('./base-command').default;
+import BaseCommand from './base-command';
 import app from './app';
-const { OneDriveApiNodeUtils } = require('@joplin/lib/onedrive-api-node-utils.js');
+import { OneDriveApiNodeUtils } from '@joplin/lib/onedrive-api-node-utils';
 import { reg } from '@joplin/lib/registry';
 const { cliUtils } = require('./cli-utils.js');
 const md5 = require('md5');
@@ -18,16 +18,17 @@ import { checkIfLoginWasSuccessful, generateApplicationConfirmUrl } from '@jopli
 import Logger from '@joplin/utils/Logger';
 import { uuidgen } from '@joplin/lib/uuid';
 import ShareService from '@joplin/lib/services/share/ShareService';
+import SyncTargetOneDrive from '@joplin/lib/SyncTargetOneDrive';
+import SyncTargetDropbox from '@joplin/lib/SyncTargetDropbox';
+import { heldBackItemsToConfirm, heldBackItemToLine, loadPlaintextUploadHeldBackItemGroups, plaintextUploadBannerMessage, plaintextUploadFaqUrl, PlaintextUploadReason } from '@joplin/lib/services/synchronizer/utils/plaintextUploadHeldBackItems';
 
 const logger = Logger.create('command-sync');
 
 class Command extends BaseCommand {
 
 	private syncTargetId_: number = null;
-	// eslint-disable-next-line @typescript-eslint/ban-types -- Old code before rule was applied
-	private releaseLockFn_: Function = null;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	private oneDriveApiUtils_: any = null;
+	private releaseLockFn_: ()=> Promise<void> = null;
+	private oneDriveApiUtils_: OneDriveApiNodeUtils | null = null;
 
 	public usage() {
 		return 'sync';
@@ -59,11 +60,10 @@ class Command extends BaseCommand {
 
 		if (this.syncTargetId_ === 3 || this.syncTargetId_ === 4) {
 			// OneDrive
-			this.oneDriveApiUtils_ = new OneDriveApiNodeUtils(syncTarget.api());
+			this.oneDriveApiUtils_ = new OneDriveApiNodeUtils((syncTarget as SyncTargetOneDrive).api());
 			const auth = await this.oneDriveApiUtils_.oauthDance({
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-				log: (...s: any[]) => {
-					return this.stdout(...s);
+				log: (s: string) => {
+					return this.stdout(s);
 				},
 			});
 			this.oneDriveApiUtils_ = null;
@@ -77,7 +77,7 @@ class Command extends BaseCommand {
 			return true;
 		} else if (syncTargetMd.name === 'dropbox') {
 			// Dropbox
-			const api = await syncTarget.api();
+			const api = await (syncTarget as SyncTargetDropbox).api();
 			const loginUrl = api.loginUrl();
 			this.stdout(_('To allow Joplin to synchronise with Dropbox, please follow the steps below:'));
 			this.stdout(_('Step 1: Open this URL in your browser to authorise the application:'));
@@ -136,8 +136,7 @@ class Command extends BaseCommand {
 		return !!this.oneDriveApiUtils_;
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public async action(args: any) {
+	public async action(args: { options: { useLock?: number; target?: number; upgrade?: boolean } }) {
 		this.releaseLockFn_ = null;
 
 		// Lock is unique per profile/database
@@ -161,10 +160,10 @@ class Command extends BaseCommand {
 			}
 		}
 
-		const cleanUp = () => {
+		const cleanUp = async () => {
 			cliUtils.redrawDone();
 			if (this.releaseLockFn_) {
-				this.releaseLockFn_();
+				await this.releaseLockFn_();
 				this.releaseLockFn_ = null;
 			}
 		};
@@ -185,16 +184,10 @@ class Command extends BaseCommand {
 
 			const sync = await syncTarget.synchronizer();
 
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-			const options: any = {
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-				onProgress: (report: any) => {
+			const options: SyncStartOptions = {
+				onProgress: (report) => {
 					const lines = Synchronizer.reportToLines(report);
 					if (lines.length) cliUtils.redraw(lines.join(' '));
-				},
-				onMessage: (msg: string) => {
-					cliUtils.redrawDone();
-					this.stdout(msg);
 				},
 			};
 
@@ -254,6 +247,12 @@ class Command extends BaseCommand {
 				}
 			}
 
+			if (app().store().getState().mustResolveE2eeEnabledConflict) {
+				this.stdout(
+					_('Encryption has been disabled remotely: Run either "%s" (to disable encryption) or "%s" (to keep encryption enabled)', 'e2ee disable', 'e2ee re-enable'),
+				);
+			}
+
 			// When using the tool in command line mode, the ResourceFetcher service is
 			// not going to be running in the background, so the resources need to be
 			// explicitly downloaded below.
@@ -263,12 +262,14 @@ class Command extends BaseCommand {
 				await ResourceFetcher.instance().waitForAllFinished();
 			}
 
+			await this.printPlaintextUploadHeldBackItems();
+
 			const noPasswordMkIds = await masterKeysWithoutPassword();
 			if (noPasswordMkIds.length) this.stdout(`/!\\ ${_('Your password is needed to decrypt some of your data. Type `:e2ee decrypt` to set it.')}`);
 
 			await app().refreshCurrentFolder();
 		} catch (error) {
-			cleanUp();
+			await cleanUp();
 			throw error;
 		}
 
@@ -278,7 +279,31 @@ class Command extends BaseCommand {
 			app().gui().maximizeConsole();
 		}
 
-		cleanUp();
+		await cleanUp();
+	}
+
+	private async printPlaintextUploadHeldBackItems() {
+		const groups = await loadPlaintextUploadHeldBackItemGroups(this.syncTargetId_, ShareService.instance().shares);
+		const items = groups
+			.filter(group => group.reason !== PlaintextUploadReason.None)
+			.flatMap(group => group.items.map(item => ({ item, group })));
+		if (!items.length) return;
+
+		const maxListedItems = 10;
+		const causes = {
+			published: items.some(({ group }) => group.reason === PlaintextUploadReason.Published),
+			unencryptedShare: items.some(({ group }) => group.reason === PlaintextUploadReason.UnencryptedShare),
+			unknownShare: items.some(({ group }) => group.reason === PlaintextUploadReason.UnknownShare),
+			shareRootTitle: '',
+		};
+		const lines = [`/!\\ ${plaintextUploadBannerMessage(heldBackItemsToConfirm(groups).length, causes)}`];
+		for (const { item, group } of items.slice(0, maxListedItems)) {
+			lines.push(`  ${heldBackItemToLine(item)}: ${group.label}`);
+		}
+		if (items.length > maxListedItems) lines.push(`  ${_('...and %d more', items.length - maxListedItems)}`);
+		lines.push(_('To upload them, run "%s". Only do this if you use published notes or unencrypted shared notebooks.', 'config encryption.allowUnencryptedUploads true'));
+		lines.push(_('See %s for more information.', plaintextUploadFaqUrl));
+		this.stdout(lines.join('\n'));
 	}
 
 	public async cancel() {
@@ -299,7 +324,7 @@ class Command extends BaseCommand {
 			const sync = await syncTarget.synchronizer();
 			if (sync) await sync.cancel();
 		} else {
-			if (this.releaseLockFn_) this.releaseLockFn_();
+			if (this.releaseLockFn_) await this.releaseLockFn_();
 			this.releaseLockFn_ = null;
 		}
 

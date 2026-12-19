@@ -7,8 +7,7 @@ import dayjs = require('dayjs');
 import { getRootDir } from '@joplin/utils';
 
 interface State {
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	processedReleases: Record<string, any>;
+	processedReleases: Record<string, boolean>;
 }
 
 enum Platform {
@@ -103,6 +102,9 @@ const getReleasesFromMarkdown = async (filePath: string) => {
 
 const processReleases = async (releases: GitHubRelease[], platform: Platform, startFromVersion: string, state: State) => {
 	for (const release of releases) {
+		// Drafts have a null body until the release notes are added. Skip without marking as processed so they're picked up once published.
+		if (release.draft || !release.body) continue;
+
 		const minorVersion = getMinorVersion(release.tag_name);
 		const patchVersion = getPatchVersion(release.tag_name);
 

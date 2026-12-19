@@ -8,9 +8,13 @@ import defaultView from '../../utils/defaultView';
 import { View } from '../../services/MustacheService';
 import limiterLoginBruteForce from '../../utils/request/limiterLoginBruteForce';
 import { cookieSet } from '../../utils/cookies';
-import { adminDashboardUrl, applicationsConfirmUrl, homeUrl } from '../../utils/urlUtils';
+import { adminDashboardUrl, ApplicationClientDetails, applicationsConfirmUrl, homeUrl } from '../../utils/urlUtils';
 import { generateRedirectHtml } from '../../utils/saml';
-import { ErrorForbidden } from '../../utils/errors';
+import { ErrorCode, ErrorForbidden, ErrorTooManyRequests } from '../../utils/errors';
+import { checkNotCrossSiteRequest } from '../../utils/csrf';
+import Logger from '@joplin/utils/Logger';
+
+const logger = Logger.create('index/login');
 
 type LoginViewContentOptions = {
 	showMfaCodeInput: boolean;
@@ -22,10 +26,12 @@ type LoginInputFields = {
 	password?: string;
 	mfaCode?: string;
 	applicationAuthId?: string;
+	applicationPlatform?: string;
+	applicationType?: string;
+	applicationVersion?: string;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-function makeView(error: any = null, fields?: LoginInputFields, viewContentOptions?: LoginViewContentOptions): View {
+function makeView(error: Error | null = null, fields?: LoginInputFields, viewContentOptions?: LoginViewContentOptions): View {
 	const view = defaultView('login', 'Login');
 	view.content = {
 		error,
@@ -33,6 +39,9 @@ function makeView(error: any = null, fields?: LoginInputFields, viewContentOptio
 		email: fields?.email,
 		password: fields?.password,
 		applicationAuthId: fields?.applicationAuthId,
+		applicationPlatform: fields?.applicationPlatform,
+		applicationType: fields?.applicationType,
+		applicationVersion: fields?.applicationVersion,
 		// should only show mfa code input if recovery code is not active
 		showMfaCodeInput: viewContentOptions?.showRecoveryCodeInput ? false : viewContentOptions?.showMfaCodeInput,
 		showRecoveryCodeInput: viewContentOptions?.showRecoveryCodeInput,
@@ -63,8 +72,8 @@ const getApplicationAuthId = (query: Queries, fields: LoginInputFields): string 
 };
 
 
-const getRedirectUrl = (isAdmin: number, applicationAuthId?: string) => {
-	if (applicationAuthId) return applicationsConfirmUrl(applicationAuthId);
+const getRedirectUrl = (isAdmin: number, applicationAuthId?: string, client?: ApplicationClientDetails) => {
+	if (applicationAuthId) return applicationsConfirmUrl(applicationAuthId, client);
 	if (isAdmin) return adminDashboardUrl();
 	return homeUrl();
 };
@@ -75,9 +84,16 @@ router.get('login', async (_path: SubPath, ctx: AppContext, fields: LoginInputFi
 		showRecoveryCodeInput: !!ctx.query?.showRecoveryCodeInput,
 	};
 	fields.applicationAuthId = getApplicationAuthId(ctx.query, fields);
+	fields.applicationPlatform = fields.applicationPlatform || ctx.query.platform as string;
+	fields.applicationType = fields.applicationType || ctx.query.type as string;
+	fields.applicationVersion = fields.applicationVersion || ctx.query.version as string;
 
 	if (ctx.joplin.owner) {
-		return redirect(ctx, getRedirectUrl(ctx.joplin.owner.is_admin, fields.applicationAuthId));
+		return redirect(ctx, getRedirectUrl(ctx.joplin.owner.is_admin, fields.applicationAuthId, {
+			platform: fields.applicationPlatform,
+			type: fields.applicationType,
+			version: fields.applicationVersion,
+		}));
 	}
 
 	return makeView(null, fields, viewContentOptions);
@@ -107,29 +123,49 @@ router.get('login/:id', async (path: SubPath, ctx: AppContext) => {
 });
 
 router.post('login', async (path: SubPath, ctx: AppContext) => {
+	checkNotCrossSiteRequest(ctx);
 	await limiterLoginBruteForce(userIp(ctx));
 
 	const body = await formParse(ctx.req);
 
 	try {
-		const hasMFAEnabled = await ctx.joplin.models.user().hasMFAEnabled(body.fields.email);
+		const session = await ctx.joplin.models.session().authenticate(
+			body.fields.email, body.fields.password, ctx.joplin.services, body.fields.mfaCode, body.fields.recoveryCode,
+		);
+		cookieSet(ctx, 'sessionId', session.id);
+		try {
+			await ctx.joplin.models.user().sendNewSignInEmail(session.user_id, { client: 'Website', ip: userIp(ctx) });
+		} catch (error) {
+			logger.error('Could not send the sign-in email:', error);
+		}
+		const owner = await ctx.joplin.models.user().load(session.user_id, { fields: ['id', 'is_admin'] });
 
-		if (hasMFAEnabled && (!body.fields.mfaCode && !body.fields.recoveryCode)) {
+		return redirect(ctx, getRedirectUrl(owner.is_admin, body.fields.applicationAuthId, {
+			platform: body.fields.applicationPlatform,
+			type: body.fields.applicationType,
+			version: body.fields.applicationVersion,
+		}));
+	} catch (error) {
+		// Only raised once the password has been checked, so that the form does not reveal which accounts have MFA
+		if (error.code === ErrorCode.MfaCodeRequired) {
 			return internalRedirect(path, ctx, router, 'login', body.fields, { showMfaCodeInput: true });
 		}
 
-		const session = await ctx.joplin.models.session().authenticate(
-			body.fields.email, body.fields.password, body.fields.mfaCode, body.fields.recoveryCode,
-		);
-		cookieSet(ctx, 'sessionId', session.id);
-		const owner = await ctx.joplin.models.user().load(session.user_id, { fields: ['id', 'is_admin'] });
+		// A blocked account can still be logged in to with its password and an MFA code. The field is shown for any
+		// blocked account, since showing it only for those with MFA would tell which ones have it.
+		const isBlocked = error instanceof ErrorTooManyRequests;
 
-		return redirect(ctx, getRedirectUrl(owner.is_admin, body.fields.applicationAuthId));
-	} catch (error) {
 		return makeView(
 			error,
-			{ email: body.fields.email, password: body.fields.password, applicationAuthId: body.fields.applicationAuthId },
-			{ showMfaCodeInput: Boolean(body.fields.mfaCode), showRecoveryCodeInput: Boolean(body.fields.recoveryCode) },
+			{
+				email: body.fields.email,
+				password: body.fields.password,
+				applicationAuthId: body.fields.applicationAuthId,
+				applicationPlatform: body.fields.applicationPlatform,
+				applicationType: body.fields.applicationType,
+				applicationVersion: body.fields.applicationVersion,
+			},
+			{ showMfaCodeInput: Boolean(body.fields.mfaCode) || (isBlocked && !body.fields.recoveryCode), showRecoveryCodeInput: Boolean(body.fields.recoveryCode) },
 		);
 	}
 });

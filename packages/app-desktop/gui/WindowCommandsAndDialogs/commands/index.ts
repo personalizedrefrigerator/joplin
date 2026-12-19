@@ -1,4 +1,5 @@
 // AUTO-GENERATED using `gulp buildScriptIndexes`
+import * as addNoteToWhiteboard from './addNoteToWhiteboard';
 import * as addProfile from './addProfile';
 import * as commandPalette from './commandPalette';
 import * as deleteFolder from './deleteFolder';
@@ -11,11 +12,15 @@ import * as gotoAnything from './gotoAnything';
 import * as hideModalMessage from './hideModalMessage';
 import * as importFrom from './importFrom';
 import * as linkToNote from './linkToNote';
+import * as lockNote from './lockNote';
+import * as lockNotes from './lockNotes';
 import * as moveToFolder from './moveToFolder';
 import * as newFolder from './newFolder';
 import * as newNote from './newNote';
 import * as newSubFolder from './newSubFolder';
 import * as newTodo from './newTodo';
+import * as newWhiteboard from './newWhiteboard';
+import * as openAiChatConversation from './openAiChatConversation';
 import * as openFolder from './openFolder';
 import * as openFolderDialog from './openFolderDialog';
 import * as openItem from './openItem';
@@ -23,11 +28,15 @@ import * as openNote from './openNote';
 import * as openPdfViewer from './openPdfViewer';
 import * as openTag from './openTag';
 import * as print from './print';
+import * as relockAllNotes from './relockAllNotes';
+import * as removeNoteLock from './removeNoteLock';
+import * as removeNoteLockFromNotes from './removeNoteLockFromNotes';
 import * as renameFolder from './renameFolder';
 import * as renameTag from './renameTag';
 import * as resetLayout from './resetLayout';
 import * as restoreFolder from './restoreFolder';
 import * as restoreNote from './restoreNote';
+import * as revealInNotebook from './revealInNotebook';
 import * as revealResourceFile from './revealResourceFile';
 import * as search from './search';
 import * as setTags from './setTags';
@@ -35,9 +44,11 @@ import * as showModalMessage from './showModalMessage';
 import * as showNoteContentProperties from './showNoteContentProperties';
 import * as showNoteProperties from './showNoteProperties';
 import * as showPrompt from './showPrompt';
+import * as showPublishFolderDialog from './showPublishFolderDialog';
 import * as showShareFolderDialog from './showShareFolderDialog';
 import * as showShareNoteDialog from './showShareNoteDialog';
 import * as showSpellCheckerMenu from './showSpellCheckerMenu';
+import * as toggleAiChat from './toggleAiChat';
 import * as toggleEditors from './toggleEditors';
 import * as toggleLayoutMoveMode from './toggleLayoutMoveMode';
 import * as toggleMenuBar from './toggleMenuBar';
@@ -48,8 +59,10 @@ import * as toggleNotesSortOrderReverse from './toggleNotesSortOrderReverse';
 import * as togglePerFolderSortOrder from './togglePerFolderSortOrder';
 import * as toggleSideBar from './toggleSideBar';
 import * as toggleVisiblePanes from './toggleVisiblePanes';
+import * as toggleWhiteboardEditor from './toggleWhiteboardEditor';
 
 const index: any[] = [
+	addNoteToWhiteboard,
 	addProfile,
 	commandPalette,
 	deleteFolder,
@@ -62,11 +75,15 @@ const index: any[] = [
 	hideModalMessage,
 	importFrom,
 	linkToNote,
+	lockNote,
+	lockNotes,
 	moveToFolder,
 	newFolder,
 	newNote,
 	newSubFolder,
 	newTodo,
+	newWhiteboard,
+	openAiChatConversation,
 	openFolder,
 	openFolderDialog,
 	openItem,
@@ -74,11 +91,15 @@ const index: any[] = [
 	openPdfViewer,
 	openTag,
 	print,
+	relockAllNotes,
+	removeNoteLock,
+	removeNoteLockFromNotes,
 	renameFolder,
 	renameTag,
 	resetLayout,
 	restoreFolder,
 	restoreNote,
+	revealInNotebook,
 	revealResourceFile,
 	search,
 	setTags,
@@ -86,9 +107,11 @@ const index: any[] = [
 	showNoteContentProperties,
 	showNoteProperties,
 	showPrompt,
+	showPublishFolderDialog,
 	showShareFolderDialog,
 	showShareNoteDialog,
 	showSpellCheckerMenu,
+	toggleAiChat,
 	toggleEditors,
 	toggleLayoutMoveMode,
 	toggleMenuBar,
@@ -99,6 +122,7 @@ const index: any[] = [
 	togglePerFolderSortOrder,
 	toggleSideBar,
 	toggleVisiblePanes,
+	toggleWhiteboardEditor,
 ];
 
 export default index;

@@ -42,8 +42,7 @@ const ExtendedWebView = (props: Props, ref: Ref<WebViewControl>) => {
 
 				true;`);
 			},
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-			postMessage(message: any) {
+			postMessage(message: unknown) {
 				webviewRef.current.postMessage(JSON.stringify(message));
 			},
 		};
@@ -51,6 +50,7 @@ const ExtendedWebView = (props: Props, ref: Ref<WebViewControl>) => {
 
 	const baseDirectory = props.baseDirectory ?? Setting.value('resourceDir');
 	const baseUrl = `file://${baseDirectory}`;
+	const readAccessUrl = `file://${props.readAccessDirectory ?? baseDirectory}`;
 
 	useEffect(() => {
 		let cancelled = false;
@@ -116,21 +116,22 @@ const ExtendedWebView = (props: Props, ref: Ref<WebViewControl>) => {
 	return (
 		<WebView
 			key={`webview-${reloadCounter}`}
-			style={{
-				// `backgroundColor: transparent` prevents a white fhash on iOS.
-				// It seems that `backgroundColor: theme.backgroundColor` does not
-				// prevent the flash.
-				backgroundColor: 'transparent',
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-				...(props.style as any),
-			}}
+			style={[
+				{
+					// `backgroundColor: transparent` prevents a white fhash on iOS.
+					// It seems that `backgroundColor: theme.backgroundColor` does not
+					// prevent the flash.
+					backgroundColor: 'transparent',
+				},
+				props.style,
+			]}
 			ref={webviewRef}
 			scrollEnabled={props.scrollEnabled}
 			useWebKit={true}
 			source={source ? source : { uri: undefined }}
 			setSupportMultipleWindows={true}
 			hideKeyboardAccessoryView={true}
-			allowingReadAccessToURL={baseUrl}
+			allowingReadAccessToURL={readAccessUrl}
 			originWhitelist={['file://*', 'about:srcdoc', './*', 'http://*', 'https://*']}
 			mixedContentMode={props.mixedContentMode}
 			allowFileAccess={true}
@@ -139,6 +140,7 @@ const ExtendedWebView = (props: Props, ref: Ref<WebViewControl>) => {
 			injectedJavaScript={injectedJavaScript}
 			onMessage={props.onMessage}
 			onError={props.onError ?? onError}
+			onLoadStart={props.onLoadStart}
 			onLoadEnd={props.onLoadEnd}
 			onContentProcessDidTerminate={refreshWebViewAfterCrash}
 			onRenderProcessGone={refreshWebViewAfterCrash}

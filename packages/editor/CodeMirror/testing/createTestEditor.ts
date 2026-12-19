@@ -1,6 +1,6 @@
 import { markdown } from '@codemirror/lang-markdown';
 import { GFM as GithubFlavoredMarkdownExt } from '@lezer/markdown';
-import { indentUnit, syntaxTree } from '@codemirror/language';
+import { forceParsing, indentUnit, syntaxTree } from '@codemirror/language';
 import { SelectionRange, EditorSelection, EditorState, Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import forceFullParse from './forceFullParse';
@@ -8,6 +8,7 @@ import loadLanguages from './loadLanguages';
 import markdownMathExtension from '../extensions/markdownMathExtension';
 import markdownHighlightExtension, { markdownInsertExtension } from '../extensions/markdownHighlightExtension';
 import markdownFrontMatterExtension from '../extensions/markdownFrontMatterExtension';
+import { focus } from '@joplin/lib/utils/focusHandler';
 
 // Creates and returns a minimal editor with markdown extensions. Waits to return the editor
 // until all syntax tree tags in `expectedSyntaxTreeTags` exist.
@@ -70,7 +71,20 @@ const createTestEditor = async (
 		}
 	}
 
+	// forceFullParse populates the parse cache for editor.state, but the view keeps its own
+	// tree that the background parser advances lazily. Extensions that build decorations from
+	// syntaxTree(view.state) (e.g. makeInlineReplaceExtension) can then run against an incomplete
+	// tree and skip their decorations, so force the view's own tree to complete before returning.
+	forceParsing(editor, editor.state.doc.length);
+
 	return editor;
 };
 
 export default createTestEditor;
+
+export const createFocusedTestEditor = async (...args: Parameters<typeof createTestEditor>) => {
+	const editor = await createTestEditor(...args);
+	document.body.appendChild(editor.dom);
+	focus('createFocusedTestEditor', editor);
+	return editor;
+};

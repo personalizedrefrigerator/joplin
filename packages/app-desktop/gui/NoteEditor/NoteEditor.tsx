@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useState, useEffect, useCallback, useRef, useMemo, useContext } from 'react';
+import { NoteEntity } from '@joplin/lib/services/database/types';
 import TinyMCE from './NoteBody/TinyMCE/TinyMCE';
 import { connect } from 'react-redux';
 import MultiNoteActions from '../MultiNoteActions';
@@ -17,21 +18,33 @@ import styles_ from './styles';
 import { NoteEditorProps, FormNote, OnChangeEvent, AllAssetsOptions, NoteBodyEditorRef, NoteBodyEditorPropsAndRef, NoteBodyEditorType } from './utils/types';
 import CommandService from '@joplin/lib/services/CommandService';
 import Button, { ButtonLevel } from '../Button/Button';
-import eventManager, { EventName } from '@joplin/lib/eventManager';
+import eventManager, { EventName, NoteLockNoteStateChangeEvent } from '@joplin/lib/eventManager';
 import { AppState } from '../../app.reducer';
 import ToolbarButtonUtils, { ToolbarButtonInfo } from '@joplin/lib/services/commands/ToolbarButtonUtils';
 import { _, _n } from '@joplin/lib/locale';
 import NoteTitleBar from './NoteTitle/NoteTitleBar';
+import useConflictTitle, { ConflictStaleReason } from './utils/useConflictTitle';
+import ConflictFooter from './ConflictFooter/ConflictFooter';
+import ConflictBanner from './ConflictBanner/ConflictBanner';
+import bridge from '../../services/bridge';
+import finishConflictResolution, { CannotWriteReason, FinishStatus } from '@joplin/lib/services/conflict/finishConflictResolution';
+import keepConflictCopy, { KeepStatus } from '@joplin/lib/services/conflict/keepConflictCopy';
+import { conflictNoteIsResolvable } from '@joplin/lib/services/conflict/conflictIsResolvable';
 import markupLanguageUtils from '@joplin/lib/utils/markupLanguageUtils';
 import Setting from '@joplin/lib/models/Setting';
 import stateToWhenClauseContext from '../../services/commands/stateToWhenClauseContext';
 import ExternalEditWatcher from '@joplin/lib/services/ExternalEditWatcher';
-import { itemIsReadOnly } from '@joplin/lib/models/utils/readOnly';
-const { themeStyle } = require('@joplin/lib/theme');
-const { substrWithEllipsis } = require('@joplin/lib/string-utils');
+import { itemIsReadOnly, noteIsLockedInShare } from '@joplin/lib/models/utils/readOnly';
+import NoteLockSession from '@joplin/lib/services/noteLock/NoteLockSession';
+import isNoteLockEnabled from '@joplin/lib/services/noteLock/isNoteLockEnabled';
+import hasNoteLockKey from '../utils/hasNoteLockKey';
+import NoteLockPanel from './NoteLockPanel/NoteLockPanel';
+import { themeStyle } from '@joplin/lib/theme';
+import { substrWithEllipsis } from '@joplin/lib/string-utils';
 import NoteSearchBar from '../NoteSearchBar';
 import Note from '@joplin/lib/models/Note';
 import Folder from '@joplin/lib/models/Folder';
+import getTrashFolderId from '@joplin/lib/services/trash/getTrashFolderId';
 import NoteRevisionViewer from '../NoteRevisionViewer';
 import { parseShareCache } from '@joplin/lib/services/share/reducer';
 import useAsyncEffect from '@joplin/lib/hooks/useAsyncEffect';
@@ -42,6 +55,8 @@ import ItemChange from '@joplin/lib/models/ItemChange';
 import PlainEditor from './NoteBody/PlainEditor/PlainEditor';
 import CodeMirror6 from './NoteBody/CodeMirror/v6/CodeMirror';
 import CodeMirror5 from './NoteBody/CodeMirror/v5/CodeMirror';
+import WhiteboardEditor from './NoteBody/WhiteboardEditor/WhiteboardEditor';
+import { hasWhiteboardFence } from '@joplin/lib/services/whiteboard/parse';
 import { openItemById } from './utils/contextMenu';
 import { MarkupLanguage } from '@joplin/renderer';
 import useScrollWhenReadyOptions from './utils/useScrollWhenReadyOptions';
@@ -59,6 +74,7 @@ import useConnectToEditorPlugin from './utils/useConnectToEditorPlugin';
 import getResourceBaseUrl from './utils/getResourceBaseUrl';
 import useInitialCursorLocation from './utils/useInitialCursorLocation';
 import NotePositionService, { EditorCursorLocations } from '@joplin/lib/services/NotePositionService';
+import { blur } from '@joplin/lib/utils/focusHandler';
 
 const debounce = require('debounce');
 
@@ -73,15 +89,22 @@ const toolbarButtonUtils = new ToolbarButtonUtils(CommandService.instance());
 const onDragOver: React.DragEventHandler = event => event.preventDefault();
 let editorIdCounter = 0;
 
+const trashedConflictMessage = () => _('The note this conflict belongs to is in the trash. Restore it to finish resolving the conflict.');
+
 function NoteEditorContent(props: NoteEditorProps) {
 	const [showRevisions, setShowRevisions] = useState(false);
 	const [titleHasBeenManuallyChanged, setTitleHasBeenManuallyChanged] = useState(false);
-	const [isReadOnly, setIsReadOnly] = useState<boolean>(false);
+	const [isReadOnlyItem, setIsReadOnlyItem] = useState<boolean>(false);
+	const [reloadInProgress, setReloadInProgress] = useState(false);
 
 	const editorRef = useRef<NoteBodyEditorRef|null>(null);
 	const titleInputRef = useRef<HTMLInputElement|null>(null);
 	const isMountedRef = useRef(true);
 	const noteSearchBarRef = useRef(null);
+	const conflictFinishingRef = useRef(false);
+	const [conflictReloadCount, setConflictReloadCount] = useState(0);
+	const [conflictInstallFailed, setConflictInstallFailed] = useState(false);
+	const [conflictMergeUpdatedTime, setConflictMergeUpdatedTime] = useState(0);
 
 	// Should be constant and unique to this instance of the editor.
 	const editorId = useMemo(() => {
@@ -89,23 +112,70 @@ function NoteEditorContent(props: NoteEditorProps) {
 	}, []);
 
 	const setFormNoteRef = useRef<OnSetFormNote>(null);
+	const formNoteRef = useRef<FormNote>(null);
 	const { saveNoteIfWillChange, scheduleSaveNote } = useScheduleSaveCallbacks({
-		setFormNote: setFormNoteRef, dispatch: props.dispatch, editorRef, editorId,
+		setFormNote: setFormNoteRef, formNote: formNoteRef, dispatch: props.dispatch, editorRef, editorId,
+		editorNoteReloadTimeRequest: props.editorNoteReloadTimeRequest,
 	});
 	const formNote_beforeLoad = useCallback(async (event: OnLoadEvent) => {
 		await saveNoteIfWillChange(event.formNote);
+		// The lock must wait for the pending saves of the note being left: a locked note's save
+		// needs the unlocked session to encrypt, so locking first would drop the last edits.
+		// The note being left may have no form note at all (unlock or cannot-decrypt overlay).
+		if (isNoteLockEnabled() && Setting.value('noteLock.lockOnNoteSwitch')) {
+			await event.formNote.saveActionQueue?.waitForAllDone();
+			NoteLockSession.instance().lock();
+		}
 		setShowRevisions(false);
 	}, [saveNoteIfWillChange]);
 
-	const formNote_afterLoad = useCallback(async () => {
-		setTitleHasBeenManuallyChanged(false);
+	const formNote_afterLoad = useCallback(async (event: OnLoadEvent) => {
+		setTitleHasBeenManuallyChanged(!!event.formNote?.title);
 	}, []);
 
 	const effectiveNoteId = useEffectiveNoteId(props);
-	const { editorPlugin, editorView } = usePluginEditorView(props.plugins);
-	const builtInEditorVisible = !editorPlugin;
+	const { conflictTitle, resolvedTitle, setResolvedTitle, hasTitleConflict, isConflictNote: noteHasConflict, conflictChecked, remoteUpdatedTime, originalIsStale, staleReason, reloadConflict } = useConflictTitle(effectiveNoteId, conflictMergeUpdatedTime);
 
-	const { formNote, setFormNote, isNewNote, resourceInfos } = useFormNote({
+	// The resolution UI needs the Markdown editor, so it replaces plugin editors and whiteboards
+	const conflictRestrictsEditor = props.conflictIsInView && (!conflictChecked || noteHasConflict);
+	const conflictBlocksPlugins = props.conflictIsInView && conflictChecked && noteHasConflict;
+	// The merge extension needs CodeMirror 6. Plain text is kept to preserve safe mode.
+	const bodyEditor = conflictRestrictsEditor && props.bodyEditor !== NoteBodyEditorType.PlainText ? NoteBodyEditorType.CodeMirror6 : props.bodyEditor;
+	// The resolution UI needs only editor
+	const noteVisiblePanes = conflictRestrictsEditor ? ['editor'] : props.noteVisiblePanes;
+	const { editorPlugin, editorView } = usePluginEditorView(props.plugins, conflictRestrictsEditor);
+	const builtInEditorVisible = !editorPlugin;
+	const windowId = useContext(WindowIdContext);
+	const onDecryptFailedChange = useCallback((value: boolean) => {
+		props.dispatch({ type: 'SET_ACTIVE_NOTE_IS_UNDECRYPTABLE', value, windowId });
+	}, [props.dispatch, windowId]);
+	const onReloadInProgressChange = useCallback((value: boolean) => {
+		if (value) {
+			// TinyMCE edits inside its own document. Blurring only the outer window does
+			// not reliably stop input when the editor is in a secondary window.
+			editorRef.current?.blurEditor?.();
+
+			// Blur only the window whose editor is being refreshed. A secondary window
+			// can refresh in response to a change saved by the main editor; blurring the
+			// global document here would incorrectly interrupt typing in the main window.
+			const editorWindowActiveElement = containerRef.current?.ownerDocument?.activeElement;
+			if (editorWindowActiveElement) {
+				blur('NoteEditor::reloadEditorWindow', editorWindowActiveElement);
+			}
+		}
+		setReloadInProgress(value);
+		if (!value) {
+			// TinyMCE can report onWillChange before a reload, then have its delayed
+			// onChange rejected while the reload is in progress. Since no save is queued
+			// in that case, clear the saving status when the reload completes.
+			props.dispatch({
+				type: 'EDITOR_NOTE_STATUS_REMOVE',
+				id: effectiveNoteId,
+			});
+		}
+	}, [effectiveNoteId, props.dispatch]);
+
+	const { formNote, setFormNote, isNewNote, resourceInfos, decryptFailed, loadBlocked } = useFormNote({
 		noteId: effectiveNoteId,
 		isProvisional: props.isProvisional,
 		titleInputRef: titleInputRef,
@@ -114,24 +184,202 @@ function NoteEditorContent(props: NoteEditorProps) {
 		onAfterLoad: formNote_afterLoad,
 		builtInEditorVisible,
 		editorId,
+		noteLockSessionUnlocked: props.noteLockSessionUnlocked,
+		noteLockEnabled: props.noteLockEnabled,
+		onDecryptFailedChange,
+		onReloadInProgressChange,
+		editorNoteReloadTimeRequest: props.editorNoteReloadTimeRequest,
 	});
 	setFormNoteRef.current = setFormNote;
-	const formNoteRef = useRef<FormNote>(formNote);
 	formNoteRef.current = { ...formNote };
+
+	useEffect(() => {
+		if (!isNoteLockEnabled()) return () => {};
+		// Pending scheduled saves read the lock state from the form note, so it must follow an
+		// enable/disable triggered outside the editor (note list menu, another window) immediately.
+		const onLockStateChange = (event: NoteLockNoteStateChangeEvent) => {
+			if (formNoteRef.current.id !== event.noteId) return;
+			// Enabling requires an unlocked session, so capture the key the same way a decrypt
+			// does - a pending save can then still encrypt if the session locks before it runs.
+			const noteLockKey = event.isLocked && NoteLockSession.instance().isUnlocked() ? NoteLockSession.instance().decryptedKey() : null;
+			// The form note came from a gated load, so the marker stays true even when disabling.
+			const newFormNote = { ...formNoteRef.current, is_locked: event.isLocked ? 1 : 0, noteLockKey, isDecrypted: true };
+			setFormNote(newFormNote);
+			void scheduleSaveNote(newFormNote);
+		};
+		eventManager.on(EventName.NoteLockNoteStateChange, onLockStateChange);
+		return () => {
+			eventManager.off(EventName.NoteLockNoteStateChange, onLockStateChange);
+		};
+	}, [setFormNote, scheduleSaveNote]);
+
+	useAsyncEffect(async () => {
+		if (!isNoteLockEnabled() || props.noteLockSessionUnlocked) return;
+		const lockedFormNote = formNoteRef.current;
+		if (!lockedFormNote?.is_locked || !lockedFormNote.hasChanged) return;
+		// The panel replaces the editor only once the edits are written, so flush them the same way
+		// a note switch does before locking.
+		await saveNoteIfWillChange(lockedFormNote);
+		// The editor dispatches its pending change when it unmounts, which would be saved over the
+		// flushed one - clearing the change id makes onFieldChange drop it, as a note switch does.
+		setFormNote(prev => ({ ...prev, bodyWillChangeId: 0 }));
+		await lockedFormNote.saveActionQueue?.waitForAllDone();
+	}, [props.noteLockSessionUnlocked, saveNoteIfWillChange]);
 
 	const formNoteFolder = useFolder({ folderId: formNote.parent_id });
 
-	const windowId = useContext(WindowIdContext);
-	const shownEditorViewIds = useVisiblePluginEditorViewIds(props.plugins, windowId);
+	const isConflictNote = conflictRestrictsEditor
+		&& bodyEditor === NoteBodyEditorType.CodeMirror6;
+
+	const onConflictReload = useCallback(() => {
+		reloadConflict();
+		setConflictReloadCount(count => count + 1);
+	}, [reloadConflict]);
+
+	// Shown when the change is already known, and again if a new one appears after saving.
+	const askToReloadConflict = useCallback(() => {
+		if (staleReason === ConflictStaleReason.Trashed) {
+			bridge().showMessageBox(trashedConflictMessage(), { buttons: [_('OK')] });
+			return;
+		}
+
+		const choice = bridge().showMessageBox(
+			_('This note changed while you were resolving it. Reload to see the latest changes.'),
+			{ buttons: [_('Reload'), _('Cancel')], defaultId: 0, cancelId: 1 },
+		);
+		if (choice === 0) onConflictReload();
+	}, [onConflictReload, staleReason]);
+
+	const nextConflictAfter = useCallback((resolvedNoteId: string) => {
+		const at = props.notes.findIndex(note => note.id === resolvedNoteId);
+		const isNext = (note: NoteEntity) => note.is_conflict && note.id !== resolvedNoteId;
+
+		const after = props.notes.slice(at + 1).find(isNext);
+		return (after ?? props.notes.find(isNext))?.id ?? '';
+	}, [props.notes]);
+
+	const onKeepBoth = useCallback(async () => {
+		if (conflictFinishingRef.current) return;
+		conflictFinishingRef.current = true;
+
+		try {
+			const note = formNoteRef.current;
+			if (!bridge().showConfirmMessageBox(_('Keep both versions as separate notes?'), { buttons: [_('Keep both'), _('Cancel')] })) return;
+
+			await note.saveActionQueue?.waitForAllDone();
+
+			const result = await keepConflictCopy(note.id);
+
+			if (result.status !== KeepStatus.Ok) {
+				logger.warn('Could not keep the conflict note', note.id, result.status, result.reason, result.errorMessage);
+				bridge().showErrorMessageBox(result.reason === CannotWriteReason.Trashed
+					? trashedConflictMessage()
+					: _('This note could not be kept. It may have been deleted or changed elsewhere.'));
+				return;
+			}
+
+			// The note kept is no longer a conflict, so the editor moves on to the
+			// next one, or to the kept note when that was the last
+			props.dispatch({ type: 'NOTE_SELECT', id: nextConflictAfter(result.noteId) || result.noteId });
+		} catch (error) {
+			logger.error('Could not keep the conflict note', error);
+			bridge().showErrorMessageBox(error.message);
+		} finally {
+			conflictFinishingRef.current = false;
+		}
+	}, [nextConflictAfter, props.dispatch]);
+
+	const onGoToConflict = useCallback((direction: 'previous'|'next') => {
+		editorRef.current?.goToConflict?.(direction);
+	}, []);
+
+	const onConflictFinish = useCallback(async () => {
+		// The awaits allow another click to start before the first one finishes.
+		if (conflictFinishingRef.current) return;
+		conflictFinishingRef.current = true;
+
+		try {
+			if (conflictInstallFailed) {
+				bridge().showErrorMessageBox(_('This conflict could not be loaded, so it cannot be saved. Reload the note and try again.'));
+				return;
+			}
+
+			if (!conflictMergeUpdatedTime) return;
+
+			const note = formNoteRef.current;
+
+			// A pending save would land after the note is deleted and bring it back
+			await note.saveActionQueue?.waitForAllDone();
+
+			// A half-resolved merge is never saved, so only the editor has it
+			const body = await editorRef.current?.content();
+			if (formNoteRef.current.id !== note.id) {
+				bridge().showErrorMessageBox(_('The note changed while finishing. Please try again.'));
+				return;
+			}
+			if (body === undefined || body === null) {
+				logger.warn('Could not read the resolved body for note', note.id);
+				bridge().showErrorMessageBox(_('The resolved note could not be read. Please try again.'));
+				return;
+			}
+
+			const resolved = {
+				title: hasTitleConflict ? resolvedTitle : note.title,
+				body,
+				remoteUpdatedTime,
+			};
+
+			if (originalIsStale) {
+				askToReloadConflict();
+				return;
+			}
+
+			if (!bridge().showConfirmMessageBox(_('Finish resolving this conflict?'), { buttons: [_('Finish'), _('Cancel')] })) return;
+
+			const result = await finishConflictResolution(note.id, resolved);
+
+			if (result.status === FinishStatus.OriginalChanged) {
+				askToReloadConflict();
+				return;
+			}
+
+			if (result.status === FinishStatus.CannotWrite) {
+				logger.warn('Could not write the resolved note', note.id, result.reason, result.errorMessage);
+				bridge().showErrorMessageBox(result.reason === CannotWriteReason.Trashed
+					? trashedConflictMessage()
+					: _('This note cannot be updated, so the conflict was left as it is. It may be read-only, locked or encrypted.'));
+				return;
+			}
+
+			if (result.status !== FinishStatus.Ok) {
+				logger.warn('Could not finish the conflict resolution for note', note.id, result.status);
+				bridge().showErrorMessageBox(_('The conflict could not be resolved. The note may have been deleted or changed elsewhere.'));
+				return;
+			}
+
+			// Move on to the next conflict so the user can keep working, falling back to
+			// the note that kept the resolved content when this was the last one
+			props.dispatch({ type: 'NOTE_SELECT', id: nextConflictAfter(note.id) || result.originalId });
+		} catch (error) {
+			logger.error('Could not finish the conflict resolution', error);
+			bridge().showErrorMessageBox(error.message);
+		} finally {
+			conflictFinishingRef.current = false;
+		}
+	}, [hasTitleConflict, resolvedTitle, remoteUpdatedTime, originalIsStale, askToReloadConflict, conflictInstallFailed, conflictMergeUpdatedTime, nextConflictAfter, props.dispatch]);
+
+	const shownEditorViewIds = useVisiblePluginEditorViewIds(props.plugins, windowId, conflictRestrictsEditor);
 	useConnectToEditorPlugin({
 		startupPluginsLoaded: props.startupPluginsLoaded,
 		setFormNote,
 		scheduleSaveNote,
 		formNote,
 		effectiveNoteId,
+		noteIsLocked: isNoteLockEnabled() && !!props.notes.find(n => n.id === effectiveNoteId)?.is_locked,
 		shownEditorViewIds,
 		activeEditorView: editorView,
 		plugins: props.plugins,
+		disabled: conflictBlocksPlugins,
 	});
 
 	const {
@@ -206,8 +454,8 @@ function NoteEditorContent(props: NoteEditorProps) {
 		props.onTitleChange?.(formNote.title);
 	}, [formNote.title, props.onTitleChange]);
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const onFieldChange = useCallback(async (field: string, value: any, changeId = 0) => {
+	const onFieldChange = useCallback(async (field: string, value: string, changeId = 0) => {
+		if (reloadInProgress) return;
 		if (!isMountedRef.current) {
 			// When the component is unmounted, various actions can happen which can
 			// trigger onChange events, for example the textarea might be cleared.
@@ -256,16 +504,18 @@ function NoteEditorContent(props: NoteEditorProps) {
 			// - debounced because many calls to scheduleSaveNote can resolve at once
 			scheduleNoteListResort();
 		}
-	}, [handleProvisionalFlag, formNote, setFormNote, isNewNote, titleHasBeenManuallyChanged, scheduleNoteListResort, scheduleSaveNote]);
+	}, [reloadInProgress, handleProvisionalFlag, formNote, setFormNote, isNewNote, titleHasBeenManuallyChanged, scheduleNoteListResort, scheduleSaveNote]);
 
 	const onDrop = useDropHandler({ editorRef });
 
 	const onBodyChange = useCallback((event: OnChangeEvent) => onFieldChange('body', event.content, event.changeId), [onFieldChange]);
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const onTitleChange = useCallback((event: any) => onFieldChange('title', event.target.value), [onFieldChange]);
+	const onTitleChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => onFieldChange('title', event.target.value), [onFieldChange]);
 
 	const containerRef = useRef<HTMLDivElement>(null);
+	const pluginEditorViewIdRef = useRef<string|null>(null);
+	// The plugin editor is not displayed while the revision viewer is shown
+	pluginEditorViewIdRef.current = showRevisions ? null : (editorView?.id ?? null);
 	useWindowCommandHandler({
 		dispatch: props.dispatch,
 		setShowLocalSearch,
@@ -274,6 +524,7 @@ function NoteEditorContent(props: NoteEditorProps) {
 		titleInputRef,
 		onBodyChange,
 		containerRef,
+		pluginEditorViewIdRef,
 	});
 
 	// const onTitleKeydown = useCallback((event:any) => {
@@ -295,13 +546,17 @@ function NoteEditorContent(props: NoteEditorProps) {
 		return parseShareCache(props.shareCacheSetting);
 	}, [props.shareCacheSetting]);
 
+	// The list row covers a form whose refresh was skipped for unsaved edits, the form covers a window whose list no longer holds the note.
+	const lockedInShare = noteIsLockedInShare(formNote) || noteIsLockedInShare(props.notes.find(n => n.id === formNote.id));
+	const isReadOnly = isReadOnlyItem || lockedInShare;
+
 	useAsyncEffect(async event => {
 		if (!formNote.id) return;
 
 		try {
 			const result = await itemIsReadOnly(BaseItem, ModelType.Note, ItemChange.SOURCE_UNSPECIFIED, formNote.id, props.syncUserId, shareCache);
 			if (event.cancelled) return;
-			setIsReadOnly(result);
+			setIsReadOnlyItem(result);
 		} catch (error) {
 			if (error.code === ErrorCode.NotFound) {
 				// Can happen if the note has been deleted but a render is
@@ -310,10 +565,9 @@ function NoteEditorContent(props: NoteEditorProps) {
 				throw error;
 			}
 		}
-	}, [formNote.id, props.syncUserId, shareCache]);
+	}, [formNote.id, formNote.deleted_time, props.syncUserId, shareCache]);
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const onBodyWillChange = useCallback((event: any) => {
+	const onBodyWillChange = useCallback((event: { changeId: number }) => {
 		handleProvisionalFlag();
 
 		setFormNote(prev => {
@@ -335,14 +589,13 @@ function NoteEditorContent(props: NoteEditorProps) {
 		noteId: formNote.id,
 		selectedNoteHash: props.selectedNoteHash,
 		editorRef,
-		editorName: props.bodyEditor,
+		editorName: bodyEditor,
 	});
 	const onMessage = useMessageHandler(scrollWhenReadyRef, clearScrollWhenReady, windowId, editorRef, setLocalSearchResultCount, props.dispatch, formNote, htmlToMarkdown, markupToHtml);
 
 	useResourceUnwatcher({ noteId: formNote.id, windowId });
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const externalEditWatcher_noteChange = useCallback((event: any) => {
+	const externalEditWatcher_noteChange = useCallback((event: { id: string; note: NoteEntity }) => {
 		if (event.id === formNote.id) {
 			const newFormNote = {
 				...formNote,
@@ -354,17 +607,16 @@ function NoteEditorContent(props: NoteEditorProps) {
 		}
 	}, [formNote, setFormNote]);
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const onNotePropertyChange = useCallback((event: any) => {
+	const onNotePropertyChange = useCallback((event: { note: NoteEntity }) => {
 		setFormNote(formNote => {
 			if (formNote.id !== event.note.id) return formNote;
 
 			const newFormNote: FormNote = { ...formNote };
 
-			for (const key in event.note) {
+			const noteAsRecord = event.note as unknown as Record<string, unknown>;
+			for (const key in noteAsRecord) {
 				if (key === 'id') continue;
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-				(newFormNote as any)[key] = event.note[key];
+				(newFormNote as unknown as Record<string, unknown>)[key] = noteAsRecord[key];
 			}
 
 			return newFormNote;
@@ -419,7 +671,16 @@ function NoteEditorContent(props: NoteEditorProps) {
 		return <div style={emptyDivStyle} ref={containerRef}></div>;
 	}
 
-	const searchMarkers = useSearchMarkers(showLocalSearch, localSearchMarkerOptions, props.searches, props.selectedSearchId, props.highlightedWords);
+	const searchMarkers = useSearchMarkers({
+		showLocalSearch,
+		localSearchMarkerOptions,
+		noteId: props.noteId,
+		searchResults: props.searchResults,
+		searchId: props.selectedSearchId,
+		searches: props.searches,
+		highlightedWords: props.highlightedWords,
+		noteTitle: formNote.title,
+	});
 	const initialCursorLocation = useInitialCursorLocation({
 		noteId: props.noteId,
 	});
@@ -436,13 +697,14 @@ function NoteEditorContent(props: NoteEditorProps) {
 		content: formNote.body,
 		contentMarkupLanguage: markupLanguage,
 		contentOriginalCss: formNote.originalCss,
+		editorNoteReloadTimeRequest: props.editorNoteReloadTimeRequest,
 		initialCursorLocation,
 		resourceInfos: resourceInfos,
 		resourceDirectory: Setting.value('resourceDir'),
 		htmlToMarkdown: htmlToMarkdown,
 		markupToHtml: markupToHtml,
 		allAssets: allAssets,
-		disabled: isReadOnly,
+		disabled: isReadOnly || reloadInProgress,
 		themeId: props.themeId,
 		dispatch: props.dispatch,
 		noteToolbar: null,
@@ -453,7 +715,7 @@ function NoteEditorContent(props: NoteEditorProps) {
 		setShowLocalSearch,
 		useLocalSearch: showLocalSearch,
 		searchMarkers: searchMarkers,
-		visiblePanes: props.noteVisiblePanes || ['editor', 'viewer'],
+		visiblePanes: noteVisiblePanes || ['editor', 'viewer'],
 		keyboardMode: Setting.value('editor.keyboardMode'),
 		enableTextPatterns: Setting.value('editor.enableTextPatterns'),
 		tabMovesFocus: props.tabMovesFocus,
@@ -471,25 +733,59 @@ function NoteEditorContent(props: NoteEditorProps) {
 		useCustomPdfViewer: props.useCustomPdfViewer,
 		// We need it to identify the context for which media is rendered.
 		// It is currently used to remember pdf scroll position for each attachments of each note uniquely.
-		noteId: props.noteId,
+		// Use the form note object to ensure the editor is associated with the loaded form note until onBeforeLoad
+		// has flushed any pending changes from it.
+		noteId: formNote.id,
 		watchedNoteFiles: props.watchedNoteFiles,
 		enableHtmlToMarkdownBanner: props.enableHtmlToMarkdownBanner,
 		showNoteLinkIcon: props.showNoteLinkIcon,
+		conflictReloadCount,
+		conflictIsInView: isConflictNote,
+		onConflictInstallFailed: setConflictInstallFailed,
+		onConflictMergeLoaded: setConflictMergeUpdatedTime,
 	};
 
 	let editor = null;
 
-	if (builtInEditorVisible) {
-		if (props.bodyEditor === 'TinyMCE') {
+	const noteHasWhiteboardFence = markupLanguage === MarkupLanguage.Markdown
+		&& hasWhiteboardFence(formNote.body);
+
+	const useWhiteboardEditor = builtInEditorVisible
+		&& noteHasWhiteboardFence
+		&& !conflictRestrictsEditor
+		&& !props.whiteboardForceMarkdown?.[formNote.id];
+
+	// Mirror "active note is a whiteboard" to redux so the NoteToolbar can
+	// show the editor toggle. We can't compute this from the redux note list
+	// because note bodies aren't in the preview fields.
+	useEffect(() => {
+		props.dispatch({ type: 'WHITEBOARD_ACTIVE_NOTE_SET', value: noteHasWhiteboardFence && !conflictRestrictsEditor, windowId });
+	}, [noteHasWhiteboardFence, conflictRestrictsEditor, windowId, props.dispatch]);
+
+	useEffect(() => {
+		props.dispatch({ type: 'CONFLICT_UI_ACTIVE_NOTE_SET', value: conflictBlocksPlugins, windowId });
+	}, [conflictBlocksPlugins, windowId, props.dispatch]);
+
+	useEffect(() => {
+		if (!conflictBlocksPlugins) return;
+		const noteId = formNote.id;
+		if (!props.watchedNoteFiles.includes(noteId)) return;
+		void ExternalEditWatcher.instance().stopWatching(noteId);
+	}, [conflictBlocksPlugins, formNote.id, props.watchedNoteFiles]);
+
+	if (useWhiteboardEditor) {
+		editor = <WhiteboardEditor key={formNote.id} {...editorProps}/>;
+	} else if (builtInEditorVisible) {
+		if (bodyEditor === 'TinyMCE') {
 			editor = <TinyMCE {...editorProps}/>;
-		} else if (props.bodyEditor === 'PlainText') {
+		} else if (bodyEditor === 'PlainText') {
 			editor = <PlainEditor {...editorProps}/>;
-		} else if (props.bodyEditor === 'CodeMirror5') {
+		} else if (bodyEditor === 'CodeMirror5') {
 			editor = <CodeMirror5 {...editorProps}/>;
-		} else if (props.bodyEditor === 'CodeMirror6') {
+		} else if (bodyEditor === 'CodeMirror6') {
 			editor = <CodeMirror6 {...editorProps}/>;
 		} else {
-			throw new Error(`Invalid editor: ${props.bodyEditor}`);
+			throw new Error(`Invalid editor: ${bodyEditor}`);
 		}
 	}
 
@@ -529,7 +825,7 @@ function NoteEditorContent(props: NoteEditorProps) {
 
 		return (
 			<div style={revStyle} ref={containerRef}>
-				<NoteRevisionViewer customCss={props.customCss} noteId={formNote.id} onBack={noteRevisionViewer_onBack} />
+				<NoteRevisionViewer customCss={props.customCss} noteId={isNoteLockEnabled() ? effectiveNoteId : formNote.id} onBack={noteRevisionViewer_onBack} />
 			</div>
 		);
 	}
@@ -569,15 +865,15 @@ function NoteEditorContent(props: NoteEditorProps) {
 				onNext={localSearch_next}
 				onPrevious={localSearch_previous}
 				onClose={localSearch_close}
-				visiblePanes={props.noteVisiblePanes}
-				editorType={props.bodyEditor}
+				visiblePanes={noteVisiblePanes}
+				editorType={bodyEditor}
 			/>
 		);
 	}
 
 	function renderResourceWatchingNotification() {
 		if (!Object.keys(props.watchedResources).length) return null;
-		const resourceTitles = Object.keys(props.watchedResources).map(id => props.watchedResources[id].title);
+		const resourceTitles = Object.keys(props.watchedResources).map(id => (props.watchedResources[id] as { title: string }).title);
 		return (
 			<div style={styles.resourceWatchBanner}>
 				<p style={styles.resourceWatchBannerLine}>{_('The following attachments are being watched for changes:')} <strong>{resourceTitles.join(', ')}</strong></p>
@@ -646,7 +942,51 @@ function NoteEditorContent(props: NoteEditorProps) {
 		/>;
 	};
 
-	if (formNote.encryption_applied || !formNote.id || !effectiveNoteId) {
+	// A locked note has no form note while the session is locked (see loadNoteForForm), so the
+	// panel is driven by the note metadata. A loaded form note stays mounted on lock only if it
+	// has unsaved changes, so they are not thrown away.
+	const backButtonInfo = props.toolbarButtonInfos.find((item): item is ToolbarButtonInfo => item.type === 'button' && item.name === 'historyBackward');
+	const lockedNoteMetadata = isNoteLockEnabled() && effectiveNoteId ? props.notes.find(n => n.id === effectiveNoteId) : null;
+	if (lockedNoteMetadata?.is_locked) {
+		// The session is unlocked but the note content failed to decrypt (e.g. it was encrypted
+		// prior to a password reset) - locking the session again shows the regular unlock panel.
+		if (decryptFailed && props.noteLockSessionUnlocked) {
+			return (
+				<div style={styles.root} ref={containerRef}>
+					<NoteLockPanel
+						noteTitle={lockedNoteMetadata.title}
+						hasNoteLockKey={props.hasNoteLockKey}
+						dispatch={props.dispatch}
+						onBack={backButtonInfo?.onClick}
+						canGoBack={backButtonInfo?.enabled}
+						undecryptable={true}
+						lockedInShare={noteIsLockedInShare(lockedNoteMetadata)}
+					/>
+				</div>
+			);
+		}
+		const formNoteLoaded = formNote.id === effectiveNoteId;
+		const showLockPanel = formNoteLoaded
+			? !props.noteLockSessionUnlocked && !formNote.hasChanged
+			: !props.noteLockSessionUnlocked || loadBlocked;
+		if (showLockPanel) {
+			return (
+				<div style={styles.root} ref={containerRef}>
+					<NoteLockPanel
+						noteTitle={lockedNoteMetadata.title}
+						hasNoteLockKey={props.hasNoteLockKey}
+						dispatch={props.dispatch}
+						onBack={backButtonInfo?.onClick}
+						canGoBack={backButtonInfo?.enabled}
+						migrationRunning={props.noteLockMigrationRunning}
+						lockedInShare={noteIsLockedInShare(lockedNoteMetadata)}
+					/>
+				</div>
+			);
+		}
+	}
+
+	if ((!editorPlugin && reloadInProgress) || formNote.encryption_applied || !formNote.id || !effectiveNoteId) {
 		return renderNoNotes(styles.root);
 	}
 
@@ -658,6 +998,7 @@ function NoteEditorContent(props: NoteEditorProps) {
 		const note = props.notes.find(n => n.id === props.selectedNoteIds[0]);
 		if (!note) return null;
 		if (note.markup_language !== MarkupLanguage.Html) return null;
+		if (isNoteLockEnabled() && note.is_locked && !props.noteLockSessionUnlocked) return null;
 
 		return (
 			<div style={styles.resourceWatchBanner}>
@@ -675,6 +1016,7 @@ function NoteEditorContent(props: NoteEditorProps) {
 	return (
 		<div style={styles.root} onDragOver={onDragOver} onDrop={onDrop} ref={containerRef}>
 			<div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+				<ConflictBanner visible={originalIsStale} reason={staleReason} loadFailed={conflictInstallFailed} onReload={onConflictReload}/>
 				{renderConvertHtmlToMarkdown()}
 				{renderResourceWatchingNotification()}
 				{renderResourceInSearchResultsNotification()}
@@ -686,7 +1028,11 @@ function NoteEditorContent(props: NoteEditorProps) {
 					noteTitle={formNote.title}
 					noteUserUpdatedTime={formNote.user_updated_time}
 					onTitleChange={onTitleChange}
-					disabled={isReadOnly}
+					disabled={isReadOnly || reloadInProgress}
+					isConflictNote={isConflictNote}
+					conflictTitle={hasTitleConflict ? conflictTitle : undefined}
+					resolvedTitle={resolvedTitle}
+					onResolvedTitleChange={setResolvedTitle}
 				/>
 				{renderSearchInfo()}
 				<div style={{ display: 'flex', flex: 1, paddingLeft: theme.editorPaddingLeft, maxHeight: '100%', minHeight: '0' }}>
@@ -696,12 +1042,13 @@ function NoteEditorContent(props: NoteEditorProps) {
 				<div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center' }}>
 					{renderSearchBar()}
 				</div>
+				{isConflictNote ? <ConflictFooter onFinish={onConflictFinish} onKeepBoth={onKeepBoth} onGoToConflict={onGoToConflict} disabled={isReadOnly} finishDisabled={!conflictMergeUpdatedTime}/> : null}
 				<StatusBar
 					noteId={formNote.id}
 					setTagsToolbarButtonInfo={props.setTagsToolbarButtonInfo}
 					selectedNoteTags={props.selectedNoteTags}
 				/>
-				<WarningBanner bodyEditor={props.bodyEditor}/>
+				<WarningBanner bodyEditor={bodyEditor} lockedInShare={lockedInShare}/>
 			</div>
 		</div>
 	);
@@ -716,6 +1063,25 @@ const mapStateToProps = (state: AppState, ownProps: ConnectProps) => {
 	const windowState = stateUtils.windowStateById(state, ownProps.windowId);
 	const noteId = stateUtils.selectedNoteId(windowState);
 
+	const selectedNote = stateUtils
+		.allWindowStates(state)
+		.map(windowNotes => windowNotes.notes.find(n => n.id === noteId))
+		.find(note => !!note);
+	// "All notes" filter leaves the previous folder id in place
+	const inConflictFolder = windowState.notesParentType === 'Folder'
+		&& windowState.selectedFolderId === Folder.conflictFolderId();
+	const conflictResolutionEnabled = !!state.settings['featureFlag.conflictResolution'];
+	const noteIsConflict = conflictResolutionEnabled && (selectedNote
+		? conflictNoteIsResolvable(selectedNote)
+		: inConflictFolder);
+
+	// A conflict stays listed in the trash once deleted
+	const inTrash = windowState.notesParentType === 'Folder'
+		&& windowState.selectedFolderId === getTrashFolderId();
+	// A secondary window opens in the note's own notebook, not the conflicts folder
+	const isSecondaryWindow = ownProps.windowId !== defaultWindowId;
+	const conflictIsInView = noteIsConflict && (isSecondaryWindow || inConflictFolder || inTrash);
+
 	let bodyEditor = windowState.editorCodeView ? NoteBodyEditorType.CodeMirror6 : NoteBodyEditorType.TinyMce;
 	if (state.settings.isSafeMode) {
 		bodyEditor = NoteBodyEditorType.PlainText;
@@ -728,6 +1094,7 @@ const mapStateToProps = (state: AppState, ownProps: ConnectProps) => {
 	return {
 		noteId,
 		bodyEditor,
+		conflictIsInView,
 		isProvisional: state.provisionalNoteIds.includes(noteId),
 		notes: windowState.notes,
 		selectedNoteIds: windowState.selectedNoteIds,
@@ -769,6 +1136,12 @@ const mapStateToProps = (state: AppState, ownProps: ConnectProps) => {
 		enableHtmlToMarkdownBanner: state.settings['editor.enableHtmlToMarkdownBanner'],
 		enableInEditorRendering: state.settings['editor.inlineRendering'],
 		showNoteLinkIcon: state.settings['notes.showNoteLinkIcon'],
+		whiteboardForceMarkdown: windowState.whiteboardForceMarkdown ?? {},
+		noteLockSessionUnlocked: state.noteLockSessionUnlocked,
+		noteLockEnabled: state.settings['featureFlag.noteLock'],
+		hasNoteLockKey: hasNoteLockKey(state.settings['syncInfoCache']),
+		noteLockMigrationRunning: !!state.noteLockMigrationStatus?.running,
+		editorNoteReloadTimeRequest: windowState.windowEditorNoteReloadTimeRequest,
 	};
 };
 

@@ -19,12 +19,6 @@ const shimInitShared = () => {
 		return Buffer.byteLength(string, 'utf-8');
 	};
 
-	shim.Buffer = Buffer;
-
-	shim.stringByteLength = function(string) {
-		return Buffer.byteLength(string, 'utf-8');
-	};
-
 	shim.httpAgent = () => null;
 
 	shim.fetch = async function(url, options = null) {
@@ -66,14 +60,6 @@ const shimInitShared = () => {
 	};
 
 	shim.showMessageBox = makeShowMessageBox(null);
-
-	shim.waitForFrame = () => {
-		return new Promise<void>((resolve) => {
-			requestAnimationFrame(() => {
-				resolve();
-			});
-		});
-	};
 
 	shim.mobilePlatform = () => {
 		return Platform.OS as MobilePlatform;

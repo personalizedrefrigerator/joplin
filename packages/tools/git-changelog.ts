@@ -19,6 +19,7 @@ enum Platform {
 	MacOs = 'macos',
 	Linux = 'linux',
 	Ios = 'ios',
+	Web = 'web',
 	Desktop = 'desktop',
 	Clipper = 'clipper',
 	Server = 'server',
@@ -102,6 +103,7 @@ function platformFromTag(tagName: string): Platform {
 	if (tagName.indexOf('linux') >= 0) return Platform.Linux;
 	if (tagName.indexOf('macos') >= 0) return Platform.MacOs;
 	if (tagName.indexOf('ios') >= 0) return Platform.Ios;
+	if (tagName.indexOf('web') >= 0) return Platform.Web;
 	if (tagName.indexOf('clipper') === 0) return Platform.Clipper;
 	if (tagName.indexOf('cli') === 0) return Platform.Cli;
 	if (tagName.indexOf('server') === 0) return Platform.Server;
@@ -114,8 +116,8 @@ function platformFromTag(tagName: string): Platform {
 }
 
 export const filesApplyToPlatform = (files: string[], platform: string): boolean => {
-	const isMainApp = ['android', 'ios', 'windows', 'linux', 'macos', 'desktop', 'cli', 'server'].includes(platform);
-	const isMobile = ['android', 'ios'].includes(platform);
+	const isMobile = ['android', 'ios', 'web'].includes(platform);
+	const isMainApp = isMobile || ['windows', 'linux', 'macos', 'desktop', 'cli', 'server'].includes(platform);
 
 	for (const file of files) {
 		if (file.startsWith('packages/app-cli') && platform === 'cli') return true;
@@ -262,6 +264,7 @@ function filterLogs(logs: LogEntry[], platform: Platform) {
 		if ((platform === 'android' || platform === 'ios') && prefix.indexOf('mobile') >= 0) addIt = true;
 		if (platform === 'android' && prefix.indexOf('android') >= 0) addIt = true;
 		if (platform === 'ios' && prefix.indexOf('ios') >= 0) addIt = true;
+		if (platform === 'web' && prefix.indexOf('web') >= 0) addIt = true;
 		if (platform === 'desktop' && prefix.indexOf('desktop') >= 0) addIt = true;
 		if (platform === 'desktop' && (prefix.indexOf('desktop') >= 0 || prefix.indexOf('api') >= 0 || prefix.indexOf('plugins') >= 0 || prefix.indexOf('macos') >= 0 || prefix.indexOf('windows') >= 0 || prefix.indexOf('linux') >= 0)) addIt = true;
 		if (platform === 'cli' && prefix.indexOf('cli') >= 0) addIt = true;
@@ -275,11 +278,11 @@ function filterLogs(logs: LogEntry[], platform: Platform) {
 			addIt = false;
 		}
 
-		// Translation updates often comes in format "Translation: Update pt_PT.po"
+		// Translation updates often comes in format "Translation: Update pt_PT.po" or "Translation: Add pt_PT.po"
 		// but that's not useful in a changelog especially since most people
 		// don't know country and language codes. So we catch all these and
 		// bundle them all up in a single "Updated translations" at the end.
-		if (log.message.match(/Translation:\sUpdate\s.*?(\.po|[a-zA-Z][a-zA-Z]|[a-zA-Z][a-zA-Z]_[a-zA-Z][a-zA-Z])/)
+		if (log.message.match(/Translation:\s(Update|Add)\s.*?(\.po|[a-zA-Z][a-zA-Z]|[a-zA-Z][a-zA-Z]_[a-zA-Z][a-zA-Z])/)
 			|| log.message.match(/Update.+\.po/)
 			|| log.message.match(/^All: Update translations/)
 		) {
@@ -323,7 +326,7 @@ function formatCommitMessage(commit: string, msg: string, author: Author, option
 	const isPlatformPrefix = (prefixString: string) => {
 		const prefix = prefixString.split(',').map(p => p.trim().toLowerCase());
 		for (const p of prefix) {
-			if (['android', 'mobile', 'ios', 'desktop', 'windows', 'linux', 'macos', 'cli', 'clipper', 'all', 'api', 'plugins', 'server', 'transcribe', 'cloud'].indexOf(p) >= 0) return true;
+			if (['android', 'mobile', 'ios', 'web', 'desktop', 'windows', 'linux', 'macos', 'cli', 'clipper', 'all', 'api', 'plugins', 'server', 'transcribe', 'cloud'].indexOf(p) >= 0) return true;
 		}
 		return false;
 	};

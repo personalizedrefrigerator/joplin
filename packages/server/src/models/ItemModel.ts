@@ -1,11 +1,11 @@
 import BaseModel, { SaveOptions, LoadOptions, DeleteOptions as BaseDeleteOptions, ValidateOptions, AclAction } from './BaseModel';
-import { ItemType, databaseSchema, Uuid, Item, ShareType, Share, ChangeType, User, UserItem } from '../services/database/types';
+import { ItemType, databaseSchema, Uuid, Item, ShareType, ShareUserStatus, Share, ChangeType, User, UserItem } from '../services/database/types';
 import { defaultPagination, paginateDbQuery, PaginatedResults, Pagination } from './utils/pagination';
 import { isJoplinItemName, isJoplinResourceBlobPath, linkedResourceIds, serializeJoplinItem, unserializeJoplinItem } from '../utils/joplinUtils';
 import { ModelType } from '@joplin/lib/BaseModel';
 import { ApiError, CustomErrorCode, ErrorConflict, ErrorForbidden, ErrorPayloadTooLarge, ErrorUnprocessableEntity, ErrorCode, ErrorBadRequest } from '../utils/errors';
 import { Knex } from 'knex';
-import { ChangePreviousItem } from './ChangeModel';
+import { ChangePreviousItem } from './ChangeModel/ChangeModel';
 import { unique } from '../utils/array';
 import StorageDriverBase, { Context } from './items/storage/StorageDriverBase';
 import { DbConnection, isUniqueConstraintError, returningSupported } from '../db';
@@ -25,6 +25,7 @@ const modelLogger = Logger.create('ItemModel');
 
 export interface DeleteOptions extends BaseDeleteOptions {
 	deleteChanges?: boolean;
+	recordChanges?: boolean;
 }
 
 export interface ImportContentToStorageOptions {
@@ -50,8 +51,7 @@ export interface SaveFromRawContentItem {
 
 export interface SaveFromRawContentResultItem {
 	item: Item;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	error: any;
+	error: (Error & { httpCode?: number; code?: string }) | { httpCode?: number; code?: string; message?: string; stack?: string } | null;
 }
 
 export type SaveFromRawContentResult = Record<string, SaveFromRawContentResultItem>;
@@ -127,19 +127,28 @@ export default class ItemModel extends BaseModel<Item> {
 			const share = await this.models().share().load(resource.jop_share_id, { fields: ['id', 'owner_id'] });
 
 			if (!share) {
-				// Don't warn in the case where the share doesn't exist. This can happen, for example, when
-				// unsharing a folder.
+				// Expected after a folder is unshared, while clients still have items with the old share ID.
 				// See https://github.com/laurent22/joplin/issues/14107.
 				if (resource.owner_id !== user.id) {
-					modelLogger.warn('cannot find the share associated with this item. Action:', action, 'User:', user.email, 'Resource:', resource);
+					modelLogger.info(`Cannot find the share associated with this item. Action: ${action}. User: ${user.id}. Item: ${resource.id}. Share: ${resource.jop_share_id}`);
 				}
 			} else {
 				if (share.owner_id !== user.id) {
 					const shareUser = await this.models().shareUser().byShareAndUserId(share.id, user.id);
-					if (!shareUser) throw new ErrorForbidden('user has no access to this share');
+					if (!shareUser || shareUser.status !== ShareUserStatus.Accepted) throw new ErrorForbidden('user has no access to this share');
 				}
 			}
 		}
+	}
+
+	// A recipient uploading a stale copy of a share's root folder (e.g. from a previous sync target), moving it to another
+	// share, or moving it inside another folder (which makes the owner's client unshare it) would otherwise take it away
+	// from the owner. `IsReadOnly` makes the client revert to the server version.
+	private async checkCanChangeShareRootFolder(user: User, itemId: Uuid, previousShareId: Uuid) {
+		if (!previousShareId) return;
+		const share = await this.models().share().load(previousShareId, { fields: ['owner_id', 'item_id'] });
+		if (!share || share.item_id !== itemId || share.owner_id === user.id) return;
+		throw new ErrorForbidden('Only the share owner can move or unshare its root folder', { code: ErrorCode.IsReadOnly });
 	}
 
 	public fromApiInput(item: Item): Item {
@@ -156,8 +165,7 @@ export default class ItemModel extends BaseModel<Item> {
 		const output: Item = {};
 		const propNames = ['id', 'name', 'updated_time', 'created_time'];
 		for (const k of Object.keys(object)) {
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-			if (propNames.includes(k)) (output as any)[k] = (object as any)[k];
+			if (propNames.includes(k)) (output as Record<string, unknown>)[k] = (object as Record<string, unknown>)[k];
 		}
 		return output;
 	}
@@ -188,6 +196,12 @@ export default class ItemModel extends BaseModel<Item> {
 	public async byShareId(shareId: Uuid, options: ItemLoadOptions = {}): Promise<Item[]> {
 		const query = this.byShareIdQuery(shareId, options);
 		return await query;
+	}
+
+	public async sameNameItemsByShareId(shareId: Uuid): Promise<Item[]> {
+		return this
+			.byShareIdQuery(shareId, { fields: ['id', 'name', 'owner_id', 'jop_id', 'jop_type', 'jop_updated_time', 'updated_time'] })
+			.whereIn('name', this.byShareIdQuery(shareId, { fields: ['name'] }).groupBy('name').havingRaw('count(*) > 1'));
 	}
 
 	private async storageDriverWrite(itemId: Uuid, content: Buffer, context: Context) {
@@ -236,7 +250,7 @@ export default class ItemModel extends BaseModel<Item> {
 		const rows: Item[] = await this
 			.db('user_items')
 			.leftJoin('items', 'items.id', 'user_items.item_id')
-			.distinct(this.selectFields(options, null, 'items', ['items.content_size']))
+			.distinct(this.selectFields(options, null, 'items', ['items.id', 'items.content_size']))
 			.whereIn('user_items.user_id', userIds)
 			.whereIn('jop_id', jopIds);
 
@@ -251,7 +265,35 @@ export default class ItemModel extends BaseModel<Item> {
 
 	public async loadByJopId(userId: Uuid, jopId: string, options: ItemLoadOptions = {}): Promise<Item> {
 		const items = await this.loadByJopIds(userId, [jopId], options);
-		return items.length ? items[0] : null;
+		return this.mostRecentlyUpdated(items);
+	}
+
+	// A user can have access to several items with the same name, for example when two accounts had the same data before
+	// one shared it with the other. Picking the most recently updated one makes reads return the copy last written to.
+	private async mostRecentlyUpdated<T extends Item>(items: T[]) {
+		if (items.length <= 1) return items.length ? items[0] : null;
+		const latest = await this.db(this.tableName).select('id').whereIn('id', items.map(i => i.id)).orderBy('updated_time', 'desc').orderBy('id', 'asc').first();
+		return items.find(i => i.id === latest.id);
+	}
+
+	public async loadByJopParentId(userId: Uuid | Uuid[], parentId: string, options: ItemLoadOptions = {}): Promise<Item[]> {
+		const userIds = Array.isArray(userId) ? userId : [userId];
+		if (!userIds.length) return [];
+
+		const rows: Item[] = await this
+			.db('user_items')
+			.leftJoin('items', 'items.id', 'user_items.item_id')
+			.distinct(this.selectFields(options, null, 'items', ['items.content_size']))
+			.whereIn('user_items.user_id', userIds)
+			.where('items.jop_parent_id', '=', parentId);
+
+		if (options.withContent) {
+			for (const row of rows) {
+				row.content = await this.storageDriverRead(row.id, row.content_size, { models: this.models() });
+			}
+		}
+
+		return rows;
 	}
 
 	public async loadByNames(userId: Uuid | Uuid[], names: string[], options: ItemLoadOptions = {}): Promise<Item[]> {
@@ -262,7 +304,7 @@ export default class ItemModel extends BaseModel<Item> {
 		const rows: Item[] = await this
 			.db('user_items')
 			.leftJoin('items', 'items.id', 'user_items.item_id')
-			.distinct(this.selectFields(options, null, 'items', ['items.content_size']))
+			.distinct(this.selectFields(options, null, 'items', ['items.id', 'items.content_size']))
 			.whereIn('user_items.user_id', userIds)
 			.whereIn('name', names);
 
@@ -277,7 +319,7 @@ export default class ItemModel extends BaseModel<Item> {
 
 	public async loadByName(userId: Uuid, name: string, options: ItemLoadOptions = {}): Promise<Item> {
 		const items = await this.loadByNames(userId, [name], options);
-		return items.length ? items[0] : null;
+		return this.mostRecentlyUpdated(items);
 	}
 
 	public async loadWithContent(id: Uuid, options: ItemLoadOptions = {}): Promise<Item> {
@@ -295,7 +337,7 @@ export default class ItemModel extends BaseModel<Item> {
 		const items: Item[] = await this
 			.db('user_items')
 			.leftJoin('items', 'items.id', 'user_items.item_id')
-			.select(fields)
+			.distinct(fields)
 			.whereIn('items.id', ids);
 
 		const promises: Promise<Buffer>[] = [];
@@ -557,7 +599,7 @@ export default class ItemModel extends BaseModel<Item> {
 		return output;
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Returns either a NoteEntity / FolderEntity / ResourceEntity / TagEntity etc. depending on jop_type; callers consume specific properties without narrowing
 	public itemToJoplinItem(itemRow: Item): any {
 		if (itemRow.jop_type <= 0) throw new Error(`Not a Joplin item: ${itemRow.id}`);
 		if (!itemRow.content) throw new Error('Item content is missing');
@@ -569,6 +611,12 @@ export default class ItemModel extends BaseModel<Item> {
 		item.type_ = itemRow.jop_type;
 		item.encryption_applied = itemRow.jop_encryption_applied;
 		item.updated_time = itemRow.jop_updated_time;
+
+		// Old notes and folders have no deleted_time in their content, so
+		// default it to 0 here
+		if ((item.type_ === ModelType.Note || item.type_ === ModelType.Folder) && item.deleted_time === undefined) {
+			item.deleted_time = 0;
+		}
 
 		return item;
 	}
@@ -593,7 +641,7 @@ export default class ItemModel extends BaseModel<Item> {
 			error: Error;
 			resourceIds?: string[];
 			isNote?: boolean;
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Heterogeneous Joplin entity types (Note/Folder/Resource/Tag) — see itemToJoplinItem
 			joplinItem?: any;
 		}
 
@@ -602,6 +650,8 @@ export default class ItemModel extends BaseModel<Item> {
 			name: string;
 			owner_id: string;
 			jop_share_id: string;
+			jop_type: ModelType;
+			jop_parent_id: string;
 		}
 
 		return this.withTransaction(async () => {
@@ -610,25 +660,6 @@ export default class ItemModel extends BaseModel<Item> {
 
 			for (const rawItem of rawContentItems) {
 				try {
-					const existingItem = existingItems.find(i => i.name === rawItem.name);
-
-					// Check if the user is allowed to modify the item - in
-					// particular it would be disabled if the user has only
-					// read-only access to a share. Later, once we have
-					// unserialized the content, and got all the relevant
-					// information, we check if the user is allowed to create
-					// the item.
-					//
-					// Normally only one such check is needed to know if the
-					// item can be updated... except if share_id is changed, in
-					// which case we need to check again with the new share_id
-					// (see below)
-					let previousShareId = '';
-					if (existingItem) {
-						await this.checkIfAllowed(user, AclAction.Update, existingItem);
-						previousShareId = existingItem.jop_share_id;
-					}
-
 					const isJoplinItem = isJoplinItemName(rawItem.name);
 					let isNote = false;
 
@@ -636,13 +667,28 @@ export default class ItemModel extends BaseModel<Item> {
 						name: rawItem.name,
 					};
 
-					// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any -- See itemToJoplinItem - heterogeneous entity type
 					let joplinItem: any = null;
 
 					let resourceIds: string[] = [];
 
 					if (isJoplinItem) {
 						joplinItem = await unserializeJoplinItem(rawItem.body.toString());
+
+						// Null bytes break Joplin's serialised item format and can cause
+						// silent truncation in some HTTP clients (notably React Native on
+						// iOS), making the item unreadable on those devices.
+						const nul = String.fromCharCode(0);
+						for (const k of Object.keys(joplinItem)) {
+							if (typeof joplinItem[k] === 'string' && joplinItem[k].includes(nul)) {
+								throw new ErrorUnprocessableEntity(`Item ${rawItem.name} cannot be saved because its ${k} contains a null byte`);
+							}
+						}
+
+						// Clients save a downloaded item under the id in its content, so an item whose content
+						// id differs from its name would overwrite another item on other share participants' devices
+						if (rawItem.name !== `${joplinItem.id}.md`) throw new ErrorUnprocessableEntity(`Item ${rawItem.name} cannot be saved because its id does not match its name: ${joplinItem.id}`);
+
 						isNote = joplinItem.type_ === ModelType.Note;
 						resourceIds = isNote ? linkedResourceIds(joplinItem.body) : [];
 
@@ -667,9 +713,34 @@ export default class ItemModel extends BaseModel<Item> {
 						item.content = rawItem.body;
 					}
 
-					if (existingItem) item.id = existingItem.id;
+					if (options.shareId) {
+						// Shared items are propagated to every participant, so a shared info.json (or other file) would
+						// shadow the participant's own copy. Joplin items carry their share_id in their content instead.
+						if (!isJoplinResourceBlobPath(rawItem.name)) throw new ErrorUnprocessableEntity(`Only resource blobs can be associated with a share via share_id: ${rawItem.name}`);
+						item.jop_share_id = options.shareId;
+					}
 
-					if (options.shareId) item.jop_share_id = options.shareId;
+					// If the user has several items with this name (see mostRecentlyUpdated()), update the one already in
+					// the target share, so that the other copy is not moved into or out of that share.
+					const sameNameItems = existingItems.filter(i => i.name === rawItem.name);
+					const sameShareItems = sameNameItems.filter(i => (i.jop_share_id || '') === (item.jop_share_id || ''));
+					const existingItem = await this.mostRecentlyUpdated(sameShareItems.length ? sameShareItems : sameNameItems);
+
+					// Check if the user is allowed to modify the item - in
+					// particular it would be disabled if the user has only
+					// read-only access to a share.
+					//
+					// Normally only one such check is needed to know if the
+					// item can be updated... except if share_id is changed, in
+					// which case we need to check again with the new share_id
+					// (see below)
+					let previousShareId = '';
+					if (existingItem) {
+						await this.checkIfAllowed(user, AclAction.Update, existingItem);
+						previousShareId = existingItem.jop_share_id;
+						if (isJoplinItem && existingItem.jop_type && existingItem.jop_type !== joplinItem.type_) throw new ErrorUnprocessableEntity(`Item ${rawItem.name} cannot change its type`);
+						item.id = existingItem.id;
+					}
 
 					// Check if the user is allowed to create an item here - in
 					// particular it would be disabled if the user has only
@@ -692,7 +763,11 @@ export default class ItemModel extends BaseModel<Item> {
 						await this.checkIfAllowed(user, AclAction.Create, itemToCheck);
 					} else {
 						const newShareId = item.jop_share_id || '';
+						const parentChanged = isJoplinItem && (item.jop_parent_id || '') !== (existingItem.jop_parent_id || '');
 						if (previousShareId !== newShareId) await this.checkIfAllowed(user, AclAction.Update, itemToCheck);
+						// Share roots are folders, which saves a share lookup for every note that is moved
+						const isFolder = existingItem.jop_type === ModelType.Folder;
+						if (isFolder && (previousShareId !== newShareId || parentChanged)) await this.checkCanChangeShareRootFolder(user, existingItem.id, previousShareId);
 					}
 
 					await this.models().user().checkMaxItemSizeLimit(user, rawItem.body, item, joplinItem);
@@ -882,14 +957,11 @@ export default class ItemModel extends BaseModel<Item> {
 		};
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public async allForDebug(): Promise<any[]> {
+	public async allForDebug(): Promise<(Omit<Item, 'content'> & { content?: string | Buffer })[]> {
 		const items = await this.all({ fields: ['*'] });
 		return items.map(i => {
 			if (!i.content) return i;
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-			i.content = i.content.toString() as any;
-			return i;
+			return { ...i, content: i.content.toString() };
 		});
 	}
 
@@ -939,6 +1011,7 @@ export default class ItemModel extends BaseModel<Item> {
 	public async delete(id: string | string[], options: DeleteOptions = {}): Promise<void> {
 		options = {
 			deleteChanges: false,
+			recordChanges: true,
 			...options,
 		};
 
@@ -952,7 +1025,7 @@ export default class ItemModel extends BaseModel<Item> {
 
 		await this.withTransaction(async () => {
 			await this.models().share().delete(shares.map(s => s.id));
-			await this.models().userItem().deleteByItemIds(ids, { recordChanges: !options.deleteChanges });
+			await this.models().userItem().deleteByItemIds(ids, { recordChanges: options.recordChanges && !options.deleteChanges });
 			await this.models().itemResource().deleteByItemIds(ids);
 			await super.delete(ids, options);
 			if (options.deleteChanges) await this.models().change().deleteByItemIds(ids);
@@ -966,28 +1039,37 @@ export default class ItemModel extends BaseModel<Item> {
 		if (storageDriverFallback) await storageDriverFallback.delete(ids, { models: this.models() });
 	}
 
-	public async deleteForUser(userId: Uuid, item: Item, options: DeleteOptions = {}): Promise<void> {
-		if (this.isRootSharedFolder(item)) {
-			const share = await this.models().share().byItemId(item.id);
-			if (!share) {
-				// In that case we don't do anything - the item is going to be
-				// deleted locally anyway. And we can't delete a root folder,
-				// otherwise it will potentially delete it for other users too.
-				modelLogger.warn(`Trying to delete a root folder associated with a share that no longer exists: ${item.id}`);
-				return;
-			}
-			const userShare = await this.models().shareUser().byShareAndUserId(share.id, userId);
-
-			if (userShare) {
-				// Leave the share, but keep the notebook for the owner
-				await this.models().shareUser().delete(userShare.id);
-			} else if (share.owner_id === userId) {
-				// Delete the share for everyone
-				await this.delete(item.id, options);
-			}
-		} else {
-			await this.delete(item.id, options);
+	public async deleteForUser(userId: Uuid, items: Item|Item[], options: DeleteOptions = {}): Promise<void> {
+		if (!Array.isArray(items)) {
+			items = [items];
 		}
+
+		const toDelete = [];
+		for (const item of items) {
+			if (this.isRootSharedFolder(item)) {
+				const share = await this.models().share().byItemId(item.id);
+				if (!share) {
+					// In that case we don't do anything - the item is going to be
+					// deleted locally anyway. And we can't delete a root folder,
+					// otherwise it will potentially delete it for other users too.
+					modelLogger.warn(`Trying to delete a root folder associated with a share that no longer exists: ${item.id}`);
+					continue;
+				}
+				const userShare = await this.models().shareUser().byShareAndUserId(share.id, userId);
+
+				if (userShare) {
+					// Leave the share, but keep the notebook for the owner
+					await this.models().shareUser().delete(userShare.id);
+				} else if (share.owner_id === userId) {
+					// Delete the share for everyone
+					toDelete.push(item.id);
+				}
+			} else {
+				toDelete.push(item.id);
+			}
+		}
+
+		await this.delete(toDelete, options);
 	}
 
 	public async makeTestItem(userId: Uuid, num: number) {
@@ -1024,11 +1106,25 @@ export default class ItemModel extends BaseModel<Item> {
 	// items, so a simple processing task like this one is sufficient for now
 	// but it would be nice to get to the bottom of this bug.
 	public processOrphanedItems = async (options: ProcessOrphanedItemsOptions = {}) => {
-		// Process in batches to avoid long-running transactions that can timeout
-		// and poison the connection pool.
-		const batchSize = options.batchSize ?? 100;
+		// The obvious query here is `items LEFT JOIN user_items WHERE
+		// user_items.id IS NULL LIMIT N` (or the equivalent NOT EXISTS).
+		// That times out on busy instances: orphans are ~0.0008% of items, so
+		// Postgres has to scan most of the table to find a single batch, and
+		// the statement timeout fires before it returns anything.
+		//
+		// Instead we walk `items` by primary key in fixed-size windows. Each
+		// window is two cheap indexed queries: fetch the next N items by id,
+		// then look up which of those ids exist in user_items. The orphan
+		// filter happens in TS. Per-query cost is bounded by the window size,
+		// not by the table size, so no statement can blow past the timeout.
+		//
+		// The window query only selects `id` so that it is an index-only scan.
+		// IDs are random, so any other column costs one heap page read per row,
+		// and walking the whole heap evicts the buffer cache used by the app.
+		const batchSize = options.batchSize ?? 10000;
 		let batchNum = 0;
 		let totalProcessed = 0;
+		let lastId = '';
 
 		modelLogger.info(`processOrphanedItems: Starting with batchSize=${batchSize}`);
 
@@ -1036,24 +1132,42 @@ export default class ItemModel extends BaseModel<Item> {
 			batchNum++;
 			const batchStartTime = Date.now();
 
-			// Find items that have no corresponding entry in user_items.
-			// NOT EXISTS is used instead of LEFT JOIN for performance as it
-			// allows Postgres to short-circuit on the first match per item.
-			const orphanedItems: Item[] = await this.db(this.tableName)
-				.select(['items.id', 'items.name', 'items.owner_id'])
-				.whereNotExists(
-					this.db('user_items')
-						.select(this.db.raw('1'))
-						.whereRaw('user_items.item_id = items.id'),
-				)
+			const windowItems: Item[] = await this.db(this.tableName)
+				.select(['items.id'])
+				.where('items.id', '>', lastId)
+				.orderBy('items.id')
 				.limit(batchSize);
 
-			if (!orphanedItems.length) {
+			if (!windowItems.length) {
 				modelLogger.info(`processOrphanedItems: Completed. Total items processed: ${totalProcessed}`);
 				break;
 			}
 
+			// Advance the cursor by the window boundary, not by orphans found,
+			// so that windows with zero orphans still make progress.
+			lastId = windowItems[windowItems.length - 1].id;
+
+			const windowItemIds = windowItems.map(i => i.id);
+			const existingUserItems = await this.db('user_items')
+				.select('item_id')
+				.whereIn('item_id', windowItemIds);
+			const userItemIds = new Set(existingUserItems.map(u => u.item_id));
+			const orphanedItemIds = windowItemIds.filter(id => !userItemIds.has(id));
+
+			if (!orphanedItemIds.length) {
+				const batchDuration = Date.now() - batchStartTime;
+				modelLogger.info(`processOrphanedItems: Batch ${batchNum} - No orphans in window of ${windowItems.length} items (${batchDuration}ms)`);
+				continue;
+			}
+
+			const orphanedItems: Item[] = await this.db(this.tableName)
+				.select(['id', 'name', 'owner_id'])
+				.whereIn('id', orphanedItemIds);
+
 			modelLogger.info(`processOrphanedItems: Batch ${batchNum} - Found ${orphanedItems.length} orphaned items`);
+			for (const o of orphanedItems) {
+				modelLogger.info(`OrphanTrace: found orphan item=${o.id} owner=${o.owner_id} name=${o.name}`);
+			}
 
 			const userIds: string[] = unique(orphanedItems.map(i => i.owner_id));
 			const users = await this.models().user().loadByIds(userIds, { fields: ['id'] });
@@ -1081,7 +1195,7 @@ export default class ItemModel extends BaseModel<Item> {
 				const restoreCount = Array.from(itemsToRestoreByUser.values()).reduce((sum, items) => sum + items.length, 0);
 				modelLogger.info(`processOrphanedItems: Batch ${batchNum} - Restoring ${restoreCount} items for ${itemsToRestoreByUser.size} users`);
 				for (const [userId, items] of itemsToRestoreByUser) {
-					await this.models().userItem().addMulti(userId, items);
+					await this.models().userItem().addMulti(userId, items, { ignoreAlreadyExists: true });
 				}
 			}
 
@@ -1098,7 +1212,7 @@ export default class ItemModel extends BaseModel<Item> {
 		if (!userId) throw new Error('userId is required');
 
 		item = { ... item };
-		const isNew = await this.isNew(item, options);
+		let isNew = await this.isNew(item, options);
 
 		let previousItem: ChangePreviousItem = null;
 		let previousName: string|null = null;
@@ -1121,12 +1235,43 @@ export default class ItemModel extends BaseModel<Item> {
 		}
 
 		return this.withTransaction(async () => {
+			// Savepoint needed because on Postgres a failed statement aborts the whole
+			// transaction, and we recover from the unique constraint error below.
+			const savePoint = await this.setSavePoint();
+
 			try {
-				item = await super.save(item, options);
+				item = await super.save(item, { ...options, queryContext: { ...options.queryContext, uniqueConstraintErrorLoggingDisabled: true } });
+				await this.releaseSavePoint(savePoint);
 			} catch (error) {
+				await this.rollbackSavePoint(savePoint);
+
 				if (isUniqueConstraintError(error)) {
-					modelLogger.error(`Unique constraint error on item: ${JSON.stringify({ id: item.id, name: item.name, jop_id: item.jop_id, owner_id: item.owner_id })}`, error);
-					throw new ErrorConflict(`This item is already present and cannot be added again: ${item.name}`);
+					// The item was created by a concurrent request - typically a client
+					// retrying an upload that is still being processed. Save it as an update
+					// so that the retry is not treated as an error.
+					// Not loadByName(), since the user may also have access to another user's item with the same name. The
+					// user_items join leaves orphaned items to the conflict error, since updating them would not make them accessible.
+					const existingItem: Item = await this.db(this.tableName)
+						.innerJoin('user_items', 'user_items.item_id', 'items.id')
+						.select('items.id', 'items.jop_share_id', 'items.jop_type')
+						.where('items.name', '=', item.name)
+						.where('items.owner_id', '=', item.owner_id || userId)
+						.where('user_items.user_id', '=', userId)
+						.first();
+
+					if (!existingItem) {
+						modelLogger.error(`Unique constraint error on item, but the item could not be found: ${JSON.stringify({ id: item.id, name: item.name, jop_id: item.jop_id, owner_id: item.owner_id })}`, error);
+						throw new ErrorConflict(`This item is already present and cannot be added again: ${item.name}`);
+					}
+
+					// Same check as in saveFromRawContent(), which could not see this item since it did not exist yet
+					if (item.jop_type && existingItem.jop_type && existingItem.jop_type !== item.jop_type) throw new ErrorUnprocessableEntity(`Item ${item.name} cannot change its type`);
+
+					modelLogger.info(`Item was created by a concurrent request - updating it instead: ${JSON.stringify({ name: item.name, jop_id: item.jop_id, owner_id: item.owner_id })}`);
+
+					isNew = false;
+					previousItem = { jop_share_id: existingItem.jop_share_id };
+					item = await super.save({ ...item, id: existingItem.id }, { ...options, isNew: false });
 				} else {
 					throw error;
 				}
@@ -1134,18 +1279,18 @@ export default class ItemModel extends BaseModel<Item> {
 
 			if (isNew) await this.models().userItem().add(userId, item.id);
 
-			// We only record updates. This because Create and Update events are
-			// per user, whenever a user_item is created or deleted.
+			// We only record updates. Create and Delete events are recorded elsewhere.
 			const changeItemName = item.name || previousName;
 
 			if (!isNew && this.shouldRecordChange(changeItemName)) {
-				await this.models().change().save({
-					item_type: this.itemType,
-					item_id: item.id,
-					item_name: changeItemName,
-					type: isNew ? ChangeType.Create : ChangeType.Update,
-					previous_item: previousItem ? this.models().change().serializePreviousItem(previousItem) : '',
-					user_id: userId,
+				await this.models().change().recordChange({
+					itemId: item.id,
+					sourceUserId: userId,
+					shareId: item.jop_share_id ?? '',
+					previousItem,
+					itemName: changeItemName,
+					type: ChangeType.Update,
+					itemType: this.itemType,
 				});
 			}
 

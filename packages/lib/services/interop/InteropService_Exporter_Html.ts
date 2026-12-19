@@ -6,12 +6,14 @@ import Folder from '../../models/Folder';
 import Note from '../../models/Note';
 import Setting from '../../models/Setting';
 import { MarkupToHtml } from '@joplin/renderer';
+import { ExportOptions } from './types';
 import { NoteEntity, ResourceEntity, ResourceLocalStateEntity } from '../database/types';
 import { contentScriptsToRendererRules } from '../plugins/utils/loadContentScripts';
+import { ThemeStyle } from '../../theme';
 import { basename, friendlySafeFilename, rtrimSlashes, dirname } from '../../path-utils';
 import packToWriter from '@joplin/htmlpack/packToWriter';
 const { themeStyle } = require('../../theme');
-const { escapeHtml } = require('../../string-utils.js');
+import { escapeHtml } from '../../string-utils';
 import { assetsToHeaders } from '@joplin/renderer';
 import getPluginSettingValue from '../plugins/utils/getPluginSettingValue';
 import { LinkRenderingType } from '@joplin/renderer/MdToHtml';
@@ -33,13 +35,11 @@ export default class InteropService_Exporter_Html extends InteropService_Exporte
 	private resourceDir_: string;
 	private markupToHtml_: MarkupToHtml;
 	private resources_: ResourceInfos = {};
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	private style_: any;
+	private style_: ThemeStyle;
 	private packIntoSingleFile_ = false;
 	private shouldEmbedOnlyImages_ = false;
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public async init(path: string, options: any = {}) {
+	public async init(path: string, options: ExportOptions = {}) {
 		this.customCss_ = options.customCss ? options.customCss : '';
 
 		if (this.metadata().target === 'file') {
@@ -56,7 +56,8 @@ export default class InteropService_Exporter_Html extends InteropService_Exporte
 
 		await shim.fsDriver().mkdir(this.destDir_);
 		this.markupToHtml_ = markupLanguageUtils.newMarkupToHtml(null, {
-			extraRendererRules: contentScriptsToRendererRules(options.plugins),
+			// Mobile exports render in the app context, outside the note viewer WebView sandbox.
+			extraRendererRules: shim.mobilePlatform() ? null : contentScriptsToRendererRules(options.plugins),
 			customCss: this.customCss_ || '',
 		});
 		this.style_ = themeStyle(Setting.THEME_LIGHT);
@@ -71,6 +72,8 @@ export default class InteropService_Exporter_Html extends InteropService_Exporte
 				} else {
 					output = `${friendlySafeFilename(item.title)}/${output}`;
 					output = await shim.fsDriver().findUniqueFilename(output);
+					const [exportedFolderName] = output.split(/[/\\]/, 1);
+					this.addTitleTruncationWarning_(item, exportedFolderName);
 				}
 			}
 			if (!item.parent_id) return output;
@@ -99,8 +102,7 @@ export default class InteropService_Exporter_Html extends InteropService_Exporte
 		return newBody;
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public async processItem(_itemType: number, item: any) {
+	public async processItem(_itemType: number, item: NoteEntity) {
 		if ([BaseModel.TYPE_NOTE, BaseModel.TYPE_FOLDER].indexOf(item.type_) < 0) return;
 
 		let dirPath = '';
@@ -121,6 +123,7 @@ export default class InteropService_Exporter_Html extends InteropService_Exporte
 			} else {
 				noteFilePath = `${dirPath}/${friendlySafeFilename(item.title)}.html`;
 				noteFilePath = await shim.fsDriver().findUniqueFilename(noteFilePath);
+				this.addTitleTruncationWarning_(item, basename(noteFilePath));
 			}
 
 			const bodyMd = await this.processNoteResources_(item);

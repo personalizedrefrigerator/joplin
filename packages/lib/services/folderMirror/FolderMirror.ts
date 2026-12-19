@@ -380,7 +380,7 @@ export default class {
 		debugLogger.group();
 
 		const childrenFolders =
-			isAllNotes ? await Folder.all({ fields: folderFields }) : await Folder.allChildrenFolders(baseFolderId, folderFields);
+			isAllNotes ? await Folder.all({ fields: folderFields }) : await Folder.allChildrenFolders(baseFolderId, { fields: folderFields });
 		const allFolders = await Folder.allAsTree(childrenFolders, { toplevelId: baseFolderId });
 
 		this.localTree_.resetData();

@@ -1,6 +1,7 @@
-import { CommandRuntime, CommandDeclaration } from '@joplin/lib/services/CommandService';
+import { CommandRuntime, CommandDeclaration, CommandContext } from '@joplin/lib/services/CommandService';
 import InteropService from '@joplin/lib/services/interop/InteropService';
 import { ExportModuleOutputFormat, ExportOptions, FileSystemItem } from '@joplin/lib/services/interop/types';
+import { withBackupExportRunning } from '@joplin/lib/services/noteLock/NoteLockKeyMigration';
 
 export const declaration: CommandDeclaration = {
 	name: 'exportNotes',
@@ -8,8 +9,7 @@ export const declaration: CommandDeclaration = {
 
 export const runtime = (): CommandRuntime => {
 	return {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		execute: async (_context: any, noteIds: string[], format: ExportModuleOutputFormat, targetDirectoryPath: string) => {
+		execute: async (_context: CommandContext, noteIds: string[], format: ExportModuleOutputFormat, targetDirectoryPath: string) => {
 			const exportOptions: ExportOptions = {
 				path: targetDirectoryPath,
 				format: format,
@@ -17,7 +17,7 @@ export const runtime = (): CommandRuntime => {
 				sourceNoteIds: noteIds,
 			};
 
-			return InteropService.instance().export(exportOptions);
+			return withBackupExportRunning(format, () => InteropService.instance().export(exportOptions));
 		},
 	};
 };

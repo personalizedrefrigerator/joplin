@@ -20,7 +20,7 @@ function loadFile(filePath: string) {
 	});
 }
 
-describe('pdfData', () => {
+describe('pdfSource', () => {
 
 	test('should have correct page count', async () => {
 		const file = await loadFile(pdfFilePath1);
@@ -36,7 +36,7 @@ describe('pdfData', () => {
 	// 	const pdf = new PdfDocument(document);
 	// 	await expect(async () => {
 	// 		await pdf.loadDoc('');
-	// 	}).rejects.toThrowError();
+	// 	}).rejects.toThrow();
 	// });
 
 	test('should get correct page size', async () => {

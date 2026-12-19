@@ -1,5 +1,10 @@
 name: 'Setup build environment'
 description: 'Install Joplin build dependencies'
+inputs:
+  registry-url:
+    description: 'npm registry URL, required for npm trusted publishing'
+    required: false
+    default: ''
 runs:
   using: 'composite'
   steps:
@@ -22,23 +27,24 @@ runs:
         sudo sysctl -w net.link.generic.system.hwcksum_tx=0
         sudo sysctl -w net.link.generic.system.hwcksum_rx=0
 
-    # Silence apt-get update errors (for example when a module doesn't
-    # exist) since otherwise it will make the whole build fails, even though
-    # it might work without update. libsecret-1-dev is required for keytar -
-    # https://github.com/atom/node-keytar
+    # libsecret-1-dev is required for keytar - https://github.com/atom/node-keytar
+    # xvfb provides a virtual display on Linux, used for Playwright tests.
+    # The apt-get update is allowed to fail (some sources may be temporarily
+    # unreachable, especially on arm64) but the install is retried to absorb
+    # transient mirror failures.
 
     - name: Install Linux dependencies
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        source "${GITHUB_WORKSPACE}/.github/scripts/retry.sh"
         sudo apt-get update || true
-        sudo apt-get install -y gettext
-        sudo apt-get install -y libsecret-1-dev
-        sudo apt-get install -y translate-toolkit
-        sudo apt-get install -y rsync
-        # Provides a virtual display on Linux. Used for Playwright integration
-        # testing.
-        sudo apt-get install -y xvfb
+        retry 5 15 sudo apt-get install -y \
+          gettext \
+          libsecret-1-dev \
+          translate-toolkit \
+          rsync \
+          xvfb
 
     - name: Install macOs dependencies
       if: runner.os == 'macOS'
@@ -53,17 +59,16 @@ runs:
 
     - uses: actions/setup-node@v6
       with:
-        node-version: '24'
+        # Node 24 before 24.22 has a V8 GC bug that randomly crashes Jest workers
+        # with SIGSEGV on Apple Silicon - https://github.com/johnfrog76/toolkit/issues/182
+        node-version: '24.22'
+        registry-url: ${{ inputs.registry-url }}
         # Disable the cache on ARM runners. For now, we don't run "yarn install" on these
         # environments and this breaks actions/setup-node.
         # See https://github.com/laurent22/joplin/commit/47d0d3eb9e89153a609fb5441344da10904c6308#commitcomment-159577783.
         # cache: ${{ (!contains(runner.os, 'arm') && 'yarn') || '' }}
 
-    - name: Install Yarn
-      shell: bash
-      run: |
-        # https://yarnpkg.com/getting-started/install
-        corepack enable
+    - uses: ./.github/workflows/shared/install-yarn
 
     # macos-latest ships with Python 3.12 by default, but this removes a
     # utility that's used by electron-builder (distutils) so we need to pin
@@ -73,3 +78,10 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.14'
+
+    # Building the default plugins from source takes several minutes on Windows. Must be restored
+    # before "yarn install", which builds them.
+    - uses: actions/cache@v6
+      with:
+        path: packages/default-plugins/build-cache
+        key: default-plugins-${{ runner.os }}-${{ hashFiles('packages/default-plugins/pluginRepositories.json', 'packages/default-plugins/plugin-patches/**', 'packages/default-plugins/buildDefaultPlugins.ts') }}

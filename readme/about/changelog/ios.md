@@ -1,6 +1,257 @@
 # Joplin iOS Changelog
 
-## [ios-v13.6.5](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.5) - 2026-05-05T15:16:20Z
+## [ios-v13.8.3](https://github.com/laurent22/joplin/releases/tag/ios-v13.8.3) - 2026-11-27T11:28:22Z
+
+- Fixed: Fix WebDAV and OneDrive sync on Android (#17214) (#17209 by [@mrjo118](https://github.com/mrjo118))
+
+## [ios-v13.8.2](https://github.com/laurent22/joplin/releases/tag/ios-v13.8.2) - 2026-11-26T10:17:25Z
+
+- Fixed: Fix S3 sync on Android (#17203) (#17202 by [@mrjo118](https://github.com/mrjo118))
+
+## [ios-v13.8.1](https://github.com/laurent22/joplin/releases/tag/ios-v13.8.1) - 2026-11-26T08:40:03Z
+
+- New: Add a kill switch for compromised plugins (#17063)
+- New: Add an optional sync button to the editor toolbar (#16268 by [@mrjo118](https://github.com/mrjo118))
+- New: Add support for sharing notes as HTML and PDF, and allow printing them (#17114 by [@mrjo118](https://github.com/mrjo118))
+- Improved: "Share" in the note menu does nothing on iOS (promise never settles) (#16664) (#16551 by [@Rygaa](https://github.com/Rygaa))
+- Improved: Add bulk lock and unlock for notebooks and selected notes (#16945) (#16882 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Add button to toggle blockquotes in Markdown editor (#16385) (#16066 by [@Rygaa](https://github.com/Rygaa))
+- Improved: Add locked note handling to export and import (#16785) (#16140 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Add note history support for locked notes (#16476) (#16038 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Add note lock UI (#16069) (#16002 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Adjust sidebar appearance (#16389 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Allow cancelling sync during potentially lengthy start and finish steps (#16362 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Allow changing and resetting the note lock password (#16931) (#16926 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Automatically merge non-overlapping note changes on sync conflicts (#16023) (#16020 by Sriram Varun Kumar)
+- Improved: Auto-merge adds a blank line when one side deleted lines the other edited (#16706) (#16690 by Sriram Varun Kumar)
+- Improved: Database: Migrate to expo-sqlite (#16347 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Encrypt plaintext bodies on ungated saves of locked notes (#16131) (#16130 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Extend the logged basic delta report to include the count of items ignored by the sync (#16567 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Handle locked notes inside shared notebooks (#16579) (#16336 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Handle xlink: href in the note link sanitizer (#16616)
+- Improved: Implement redesigned screen header (#16345 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Improve E2EE UI when a key is stored in an unknown format (#16711) (#16710 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Improve performance of large attachment encryption and decryption on mobile and web (#17059 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Improve search ranking for multi-word queries (#17163)
+- Improved: Joplin Cloud login: Hide "invalid credentials" banner on login screen (#16490 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Keep all the CSS of clipped pages, and compact it in linear time (43edb08)
+- Improved: Label the note list padlock on desktop and match its colour to the title on mobile (#16725) (#16724 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Make plugin panel tabs scrollable and fix the last selected tab not being restored on app start (#17174 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Make the note lock unlock dialog avoid covering the unlock button of the modal with the keyboard (#17126 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Migrate locked notes when the sync target uses a different note lock key (#16723) (#16382 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Optimise finding media URLs in HTML (c8cffb7)
+- Improved: Optimise finding the resources and whiteboard of a note (7e7d722)
+- Improved: Prevent scenario which can cause the note list to become blocked and make the app appear unresponsive (#16612 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Refresh note when updated by the sync for editor plugins (#16688 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Support highlighting text in custom colours in the ProseMirror editor, to match TinyMCE behaviour (#16847 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Support syncing conflict notes (#16439 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Turn off editor plugins for locked notes, and return locked notes from the API and CLI with a placeholder body (#16932) (#16927 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Updated packages @react-native-community/datetimepicker (v9), adm-zip (v0.5.18), fs-extra (v11.3.6), tar (v7.5.19), webpack-dev-server (v5.2.6)
+- Fixed: Avoid overriding the text selection colour (#16618) (#16597 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix S3 sync failing in the web app with getReader TypeError on some browsers (#16746) (#15601 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix displayed note updated_time is reverted to the remote updated_time upon auto merging a conflict (#16727 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix false attachment conflicts for resources synced without blob_updated_time (#16987) (#16936 by [@b84330808](https://github.com/b84330808))
+- Fixed: Fix issues with modals created via plugins (#16674 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix quadratic conversion time for elements with many children (#16902) (#16895 by [@benbalter](https://github.com/benbalter))
+- Fixed: Fix revision service does not start if the sync on startup fails (#16761) (#16759 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix sync eligible conflicts not being synced, if the conflict is for a note in a share (#16726 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix sync status incorrectly calculated for conflict notes (#16621 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Joplin Cloud login screen: Fix loading indicator is difficult to see in dark mode (#16480 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Mobile: Tag list design should be consistent with the note list (#16386) (#15982 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Prevent the open side menu gesture when in multi selection mode (#16619) (#15892 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Throttle frame waits to ~5 Hz to improve encryption/decryption performance (#17087) (#17086 by Self Not Found)
+- Fixed: Upgrade CodeMirror View to v6.43.14 (#16835) (#16734 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Upgrade React Native to v0.86, Expo to v57 (#16636) (#16589 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.7.8](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.8) - 2026-11-20T09:11:46Z
+
+- Improved: Create the application authorisation ID in one place (79d954a)
+- Improved: Prioritize local changes to sync info over values with unchanged far-future remote timestamps (2624b35 by Henry Heino)
+- Improved: Sync/E2EE: Avoid propagating share/publish status until an item has decrypted (b6692eb by Henry Heino)
+- Improved: Upgrade app banner shows the wrong minimum app version (#16819) (#16721 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Fix encoding of generated event handler attributes in note viewer (#16794)
+- Security: Add UI to allow validating public key fingerprints when sharing notebooks (3fd2f2f by Henry Heino)
+- Security: Ask for confirmation before disabling E2EE (f4447dd by Henry Heino)
+- Security: Detect and allow recovering from invalid public-private key pairs (27944cf by Henry Heino)
+- Security: Disable unencrypted uploads by default when E2EE is enabled (cfce373 by Henry Heino)
+- Security: Fix SQL injection in data API (64522e0 by Henry Heino)
+- Security: Harden master key loading, add new encryption method forward compatibility (46c5442 by Henry Heino)
+- Security: Harden server share API response handling (64d513a by Henry Heino)
+- Security: Sync/E2EE: Do not mark items as published based on the list of shares returned by the server (2d1a179 by Henry Heino)
+- Security: Sync/E2EE: Harden marking items as published/shared (3cf1c1a by Henry Heino)
+- Security: Sync: Do not allow a remote item to decrypt/deserialize to an item with a different ID (b61ef1e by Henry Heino)
+
+## [ios-v13.7.6](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.6) - 2026-09-25T11:32:23Z
+
+- Fixed: Fix AI configuration test failing on reasoning models (#16594)
+- Fixed: Fix notes and sub-folders are still marked as published after being moved out of a published folder (#16648) (#16647 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix sync deadlock when Joplin Server rejects an item with HTTP 422 (#16544) (#16504)
+- Fixed: Fix table editor losing and mis-rendering inline markdown (#16632)
+
+## [ios-v13.7.5](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.5) - 2026-09-10T19:10:44Z
+
+- Improved: Remove sync wizard button from config screen (#16458) (#16442 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix WebDAV sync error "Protocol https: not supported" on servers that redirect (#16488) (#16486)
+- Fixed: Fix WebDAV sync failing with 409 errors after 3.7 upgrade (#16471) (#16422)
+- Fixed: Fix keyboard navigation issues related to level-1 headings (#16409) (#16407 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.7.4](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.4) - 2026-09-05T08:34:04Z
+
+- Improved: Implement readonly state for mobile RTE and disable the MDE interactive table editor for readonly notes (#16231 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Implement redesigned new note menu (#16082 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Implement redesigned notebook long-press menu (#16027 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Make the editor state update, if the current note is updated by the sync (#16150 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Make the startup location the first entry in the navigation history instead of 'All Notes' (#16083 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Markdown editor: Support opening same-note links to elements with `id="..."` attributes (#16287 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Prevent race which allows changes to be lost, during a long delta step (#16208 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Prevent the remote version of a note being overwritten if typing while the sync changes the open note (#16193 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Remove single-word titles from error/warning dialogs (#16096 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Support syncing with Joplin v3.7 (#15889) (#15753 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Sync: Enable new notebook sharing key format (#16305) (#16251 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Editor: Avoid crash when editing certain partially-loaded documents (#16286) (#16285 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix Markdown editor selection issues (#16126) (#16070 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix blank screen being shown when navigating back after tag changes and other edge cases (#16080) (#15265 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix empty navigation when navigating to settings from the conflicts folder after it was removed (#16197 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix inconsistent button order in profile switcher, tag screen, and deletion confirmation dialogs (#16076 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix note screen is not properly refreshed when updated by the sync, when E2EE is enabled (#16179 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: HTML notes: Fix certain content incorrectly renders as linked text (#16289) (#15770 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Improve shadow colors in dark mode (#16326) (#16312 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Mobile: When toggling a checkbox which is not at the cursor position, it will scroll away from the checkbox back to the cursor position (#16173) (#15920 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Prevent conflicts initially showing alongside the original note in the notebook when created (#16330) (#16155 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Prevent incrementing the master key updated_time when the key has not actually changed (#16223) (#16194 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Prevent scrolling the cursor into view on the markdown editor when unnecessary to do so (#16091) (#15923 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Release the save mutex when a save fails validation (#16147) (#16145 by [@keshav0479](https://github.com/keshav0479))
+- Fixed: Support unpublishing notes published by other users (#16246) (#16153 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.7.3](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.3) - 2026-08-28T18:17:16Z
+
+- Improved: Implement readonly state for mobile RTE and disable the MDE interactive table editor for readonly notes (#16231 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Implement redesigned new note menu (#16082 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Implement redesigned notebook long-press menu (#16027 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Make the editor state update, if the current note is updated by the sync (#16150 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Make the startup location the first entry in the navigation history instead of 'All Notes' (#16083 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Markdown editor: Support opening same-note links to elements with `id="..."` attributes (#16287 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Prevent race which allows changes to be lost, during a long delta step (#16208 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Prevent the remote version of a note being overwritten if typing while the sync changes the open note (#16193 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Remove single-word titles from error/warning dialogs (#16096 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Support syncing with Joplin v3.7 (#15889) (#15753 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Sync: Enable new notebook sharing key format (#16305) (#16251 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Editor: Avoid crash when editing certain partially-loaded documents (#16286) (#16285 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix Markdown editor selection issues (#16126) (#16070 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix blank screen being shown when navigating back after tag changes and other edge cases (#16080) (#15265 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix empty navigation when navigating to settings from the conflicts folder after it was removed (#16197 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix inconsistent button order in profile switcher, tag screen, and deletion confirmation dialogs (#16076 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix note screen is not properly refreshed when updated by the sync, when E2EE is enabled (#16179 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: HTML notes: Fix certain content incorrectly renders as linked text (#16289) (#15770 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Improve shadow colors in dark mode (#16326) (#16312 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Mobile: When toggling a checkbox which is not at the cursor position, it will scroll away from the checkbox back to the cursor position (#16173) (#15920 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Prevent conflicts initially showing alongside the original note in the notebook when created (#16330) (#16155 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Prevent incrementing the master key updated_time when the key has not actually changed (#16223) (#16194 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Prevent scrolling the cursor into view on the markdown editor when unnecessary to do so (#16091) (#15923 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Release the save mutex when a save fails validation (#16147) (#16145 by [@keshav0479](https://github.com/keshav0479))
+- Fixed: Support unpublishing notes published by other users (#16246) (#16153 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.6.11](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.11) - 2026-08-20T18:25:52Z
+
+- Improved: Support syncing with Joplin v3.7 (#15889) (#15753 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.7.2](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.2) - 2026-07-28T13:07:01Z
+
+- New: Add shadow to note actions menu (#16053 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Add note lock configuration section (#15963) (#15853 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Consider tags and smart filters when opening the last open location on app start (#16058 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Improve drag-to-dismiss behavior for drawer menus (#16055 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Note action menu: Vertically align icons (#15996 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Note actions menu: Decrease padding size (#15998 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Provide a clear message on what needs to be done when sync fails due to wrong version (#15837) (#15828 by [@Rygaa](https://github.com/Rygaa))
+- Improved: Update Search screen (#15736 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Add file extension validation to import actions (#15960) (#15915 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Avoid reverting to the default editor state when the editor reloads the same note (#15986) (#15968 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix WebDAV support for Koofr (#15983) (#15975 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix auto navigate to latest notebook shortly after app start, when the selected notebook was previously deleted (#15950) (#15914 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: New note list design does not include the padding in the touch target to open notes (#15987) (#15972 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: New note list design does not look good in multi select mode (#15990) (#15973 by [@Rygaa](https://github.com/Rygaa))
+- Fixed: Prevent update to note via the api from refreshing the editor if the change is for a different note (#15985) (#15968 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Upgrade CodeMirror View to v6.43.6 (#16017) (#16009 by [@mrjo118](https://github.com/mrjo118))
+
+## [ios-v13.7.1](https://github.com/laurent22/joplin/releases/tag/ios-v13.7.1) - 2026-07-13T19:31:23Z
+
+- New: Add notebook sort options in config screen (#15203 by Self Not Found)
+- Improved: Add local note encryption schema metadata (#15557) (#15556 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Add migration 51 for conflict resolution columns (#15565) (#15549 by Sriram Varun Kumar)
+- Improved: Adjust UI padding to match the mobile app redesign (#15741 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Editor: Display tooltip above links to allow opening the link (7979cf8)
+- Improved: Editor: Ensure checkbox size is proportional to font size (c6cc90a)
+- Improved: Exclude user_data from note revisions (#15245 by [@alondmnt](https://github.com/alondmnt))
+- Improved: Give conflict_note_states table a numeric primary key and set note_id as unique (#15724) (#15722 by Sriram Varun Kumar)
+- Improved: Implement redesigned note action menu (#15873 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Index locked note resources (#15717) (#15714 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Joplin Server/Cloud sync: Improve item deletion performance (#15392 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Load plugin scripts directly from filesystem instead of passing through bridge (#15095)
+- Improved: Preserve customised note history settings when syncing across clients (#15728)
+- Improved: Prevent notes with null bytes in title or body from being saved (#15485)
+- Improved: Refactor (native) Crypto module to improve encryption performance on mobile (#15288) (#15287 by Self Not Found)
+- Improved: Reject malformed item IDs during sync (#15540)
+- Improved: Remove old workaround for S3 and Dropbox sync to improve performance (#15314) (#15313 by Self Not Found)
+- Improved: Set ITSAppUsesNonExemptEncryption key to false (fb82b92)
+- Improved: Slightly adjust button colors and add new theme variable (#15764 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Speed up app startup by skipping unnecessary plugin file processing (#15085) (#15081)
+- Improved: Update appearance of dialogs (#15706 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Improved: Update note lock session state (#15773) (#15772 by [@keshav0479](https://github.com/keshav0479))
+- Improved: Updated packages react-native-localize (v3.7.0)
+- Fixed: Add safeguard to prevent revision chains being broken by revision cleaning, where old revisions still exist unexpectedly (#15812) (#15811 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Add the ability to delete the default profile (#15153) (#14506 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Disable external embeds on mobile and hide the setting (#15602) (#15483 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Editor: Fixed vertical alignment of checkboxes (89884e9)
+- Fixed: Fix Android IME text corruption by upgrading @codemirror/view to 6.39.9 (#15283) (#13134 by Sriram Varun Kumar)
+- Fixed: Fix Joplin Cloud login failing when Android kills the app during OAuth (#15111)
+- Fixed: Fix XSS vulnerability in HTML notes (#15435)
+- Fixed: Fix auto-derived title being cleared after saving a new note (#15846) (#13901)
+- Fixed: Fix gap when side menus are opened in landscape on some devices (#15302) (#15292 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix inability to cancel the sync during the deletion step (#15243 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix inconsistent note order upon note creation, when custom order is set (#14656) (#14647 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix log screen auto-scroll loop when toggling errors (#15219 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix long note titles hide "unpublish" in the publish notes dialog (#15475) (#15473 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix possible crash when creating a note or notebook with an excessively long title (#15434)
+- Fixed: Fix scroll jumps while editing long paragraphs (#15499) (#15490 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix sharing to Joplin when opening in edit mode with the RTE enabled (#15746) (#15618 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix silent sync failure which prevents new changes being synced, when a single server object has an updated_time in the future (#15262 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Fix startup failure (#15554 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fixed crash when the profile database is updated (d85f430)
+- Fixed: Fixed mobile "new notebook" instructions (#15590) (#15479 by [@aguasa4](https://github.com/aguasa4))
+- Fixed: Harden share to Joplin logic, to prevent overwriting existing notes in certain cases (#15794) (#11479 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Hide private feature flags (#15730) (#15729 by [@keshav0479](https://github.com/keshav0479))
+- Fixed: Improve sidebar swipe gestures and reduce the likelihood of gesture navigation conflicts (#15875) (#12962 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: In-editor rendering: Render URLs when the link text is empty (#15444) (#15425 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Match desktop behaviour for sanitising inline search queries copied from the global search (#15452) (#15442 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: Prevent data loss when toggling the checkbox on a todo immediately after changing note data (#15815) (#15663 by [@mrjo118](https://github.com/mrjo118))
+- Fixed: RTE heading links scroll to bottom instead of top in Editing mode (#15128) (#15120 by Sriram Varun Kumar)
+- Fixed: Truncate verbose decryption error payloads in Status screen (#15112) (#15104 by [@Ehtesham-Zahid](https://github.com/Ehtesham-Zahid))
+- Fixed: Upgrade CodeMirror view to 6.42.1 (#15639) (#15498 by [@mrjo118](https://github.com/mrjo118))
+
+## [ios-v13.6.10](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.10) - 2026-06-20T11:04:51Z
+
+- Improved: Improve how resource filenames are determined (#15672 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix Fountain rendering issue (#15659 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: Fix duplicate tag creation for special unicode characters (#15613) (#15608 by [@mrjo118](https://github.com/mrjo118))
+
+## [ios-v13.6.9](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.9) - 2026-05-22T10:09:34Z
+
+- Fixed: Fix scroll jumps while editing long paragraphs (#15495) (#15490 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.6.8](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.8) - 2026-05-19T14:45:16Z
+
+- New: Add padding to the bottom of the viewer and editor  (#15418 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- New: Add setting to choose the default view / edit state (#15423 by [@mrjo118](https://github.com/mrjo118))
+- Improved: Improve view/edit toggle button appearance in note header (#15450)
+- Fixed: Fix JEX import on iOS (#15408) (#15407 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+- Fixed: In-editor rendering: Do not render empty inline HTML (#15470) (#15467 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.6.7](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.7) - 2026-05-12T10:04:26Z
+
+- Fixed: Fix plugins fail to start (#15362) (#15311 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))
+
+## [ios-v13.6.6](https://github.com/laurent22/joplin/releases/tag/ios-v13.6.6) - 2026-05-05T15:29:24Z
 
 - New: Add 'Go to start/end of note' toolbar buttons (#15015 by [@Vpatel1093](https://github.com/Vpatel1093))
 - Improved: Accessibility: View/edit toggle: Improve screen reader accessibility (#15167 by [@personalizedrefrigerator](https://github.com/personalizedrefrigerator))

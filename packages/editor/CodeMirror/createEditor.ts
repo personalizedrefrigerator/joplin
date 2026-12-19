@@ -1,8 +1,7 @@
 import { Compartment, EditorState, Prec } from '@codemirror/state';
-import { indentOnInput, syntaxHighlighting } from '@codemirror/language';
+import { indentOnInput } from '@codemirror/language';
 import { openSearchPanel, closeSearchPanel, searchPanelOpen } from '@codemirror/search';
 
-import { classHighlighter } from '@lezer/highlight';
 
 import {
 	EditorView, drawSelection, highlightSpecialChars, ViewUpdate, Command, rectangularSelection,
@@ -23,7 +22,6 @@ import {
 	toggleItalicized, toggleMath,
 } from './editorCommands/markdownCommands';
 import { tableNextCell, tablePreviousCell } from './editorCommands/tableCommands';
-import decoratorExtension from './extensions/markdownDecorationExtension';
 import computeSelectionFormatting from './utils/formatting/computeSelectionFormatting';
 import { selectionFormattingEqual } from '../SelectionFormatting';
 import configFromSettings from './configFromSettings';
@@ -38,6 +36,7 @@ import overwriteModeExtension from './extensions/overwriteModeExtension';
 import handleLinkEditRequests, { showLinkEditor } from './utils/handleLinkEditRequests';
 import selectedNoteIdExtension, { setNoteIdEffect } from './extensions/selectedNoteIdExtension';
 import ctrlKeyStateClassExtension from './extensions/modifierKeyCssExtension';
+import followLinkTooltip from './extensions/links/followLinkTooltipExtension';
 import ctrlClickLinksExtension from './extensions/links/ctrlClickLinksExtension';
 import { RenderedContentContext } from './extensions/rendering/types';
 import ctrlClickCheckboxExtension from './extensions/ctrlClickCheckboxExtension';
@@ -70,6 +69,9 @@ const createEditor = (
 	const context: RenderedContentContext = {
 		resolveImageSrc: (src, counter) => {
 			return props.resolveImageSrc(src, counter);
+		},
+		openLink: (link) => {
+			props.onEvent({ kind: EditorEventType.FollowLink, link });
 		},
 	};
 
@@ -270,7 +272,7 @@ const createEditor = (
 				EditorState.allowMultipleSelections.of(true),
 				rectangularSelection(),
 				drawSelection(),
-				ctrlClickLinksExtension(link => {
+				(settings.themeData.isDesktop ? ctrlClickLinksExtension : followLinkTooltip)(link => {
 					props.onEvent({ kind: EditorEventType.FollowLink, link });
 				}),
 				ctrlClickCheckboxExtension(),
@@ -305,8 +307,6 @@ const createEditor = (
 					},
 				}),
 
-				// Apply styles to entire lines (block-display decorations)
-				decoratorExtension,
 				dropCursor(),
 
 				biDirectionalTextExtension,
@@ -318,9 +318,6 @@ const createEditor = (
 
 				props.localisations ? EditorState.phrases.of(props.localisations) : [],
 
-				// Adds additional CSS classes to tokens (the default CSS classes are
-				// auto-generated and thus unstable).
-				syntaxHighlighting(classHighlighter),
 
 				EditorView.lineWrapping,
 				EditorView.updateListener.of((viewUpdate: ViewUpdate) => {

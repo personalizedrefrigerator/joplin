@@ -6,8 +6,38 @@ import { StorageDriverType } from '../utils/types';
 import config from '../config';
 import { msleep } from '../utils/time';
 import loadStorageDriver from './items/storage/loadStorageDriver';
-import { ErrorPayloadTooLarge } from '../utils/errors';
+import { ErrorConflict, ErrorPayloadTooLarge, ErrorUnprocessableEntity } from '../utils/errors';
+import { makeNoteSerializedBody } from '../utils/testing/serializedItems';
 import { isSqlite } from '../db';
+import { ModelType } from '@joplin/lib/BaseModel';
+import { Item } from '../services/database/types';
+import { NoteEntity } from '@joplin/lib/services/database/types';
+import Logger, { LogLevel } from '@joplin/utils/Logger';
+
+// Gives user1 access to a note shared by user2, and to their own private note with the same name. The API no longer
+// allows getting into this state, but accounts that got into it before still have it.
+const createSharedAndPrivateCopies = async () => {
+	const { user: user1, session: session1 } = await createUserAndSession(1);
+	const { user: user2, session: session2 } = await createUserAndSession(2);
+	const noteId = '00000000000000000000000000000001';
+	const name = `${noteId}.md`;
+
+	const { share } = await shareFolderWithUser(session2.id, session1.id, '000000000000000000000000000000F1', [
+		{ id: '000000000000000000000000000000F1', children: [{ id: noteId }] },
+	]);
+	const sharedItem = await models().item().loadByName(user2.id, name);
+
+	const privateItem = await models().item().saveForUser(user1.id, {
+		name,
+		jop_id: noteId,
+		jop_type: ModelType.Note,
+		jop_parent_id: '000000000000000000000000000000F2',
+		jop_share_id: '',
+		content: Buffer.from(JSON.stringify({ title: 'original' })),
+	});
+
+	return { user1, user2, noteId, name, share, sharedItem, privateItem };
+};
 
 describe('ItemModel', () => {
 
@@ -221,6 +251,27 @@ describe('ItemModel', () => {
 		expect((await models().user().load(user1.id)).total_item_size).toBe(folder1.content_size);
 	});
 
+	test('should load a shared item with its content once, whatever the number of users who have it', async () => {
+		const { user: user1, session: session1 } = await createUserAndSession(1);
+		const { session: session2 } = await createUserAndSession(2);
+
+		await shareFolderWithUser(session1.id, session2.id, '000000000000000000000000000000F1', [
+			{
+				id: '000000000000000000000000000000F1',
+				children: [
+					{
+						id: '00000000000000000000000000000001',
+					},
+				],
+			},
+		]);
+
+		const note = await models().item().loadByJopId(user1.id, '00000000000000000000000000000001');
+		const items = await models().item().loadWithContentMulti([note.id]);
+		expect(items.length).toBe(1);
+		expect(items[0].content.length).toBeGreaterThan(0);
+	});
+
 	test('should include shared items in total size calculation', async () => {
 		const { user: user1, session: session1 } = await createUserAndSession(1);
 		const { user: user2, session: session2 } = await createUserAndSession(2);
@@ -290,6 +341,42 @@ describe('ItemModel', () => {
 		models = newModelFactory(db(), dbSlave(), config());
 
 		await expectNotThrow(async () => models.item().loadWithContent(item.id));
+	});
+
+	test('should reject Joplin items whose fields contain a null byte', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+		const factory = newModelFactory(db(), dbSlave(), config());
+
+		const nul = String.fromCharCode(0);
+		const noteId = '00000000000000000000000000000001';
+		const body = makeNoteSerializedBody({
+			id: noteId,
+			title: 'topology',
+			body: `Just a body with a null byte${nul} in the middle`,
+		});
+
+		const result = await factory.item().saveFromRawContent(user1, {
+			name: `${noteId}.md`,
+			body: Buffer.from(body),
+		});
+
+		expect(result[`${noteId}.md`].error).toBeTruthy();
+		expect(result[`${noteId}.md`].error.httpCode).toBe(ErrorUnprocessableEntity.httpCode);
+		expect(result[`${noteId}.md`].error.message).toMatch(/null byte/);
+	});
+
+	test('should accept non-Joplin binary uploads containing a null byte', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+		const factory = newModelFactory(db(), dbSlave(), config());
+
+		const nul = String.fromCharCode(0);
+		const result = await factory.item().saveFromRawContent(user1, {
+			name: 'binary.bin',
+			body: Buffer.from(`some${nul}bytes`),
+		});
+
+		expect(result['binary.bin'].error).toBeNull();
+		expect(result['binary.bin'].item).toBeTruthy();
 	});
 
 	const setupImportContentTest = async () => {
@@ -572,6 +659,38 @@ describe('ItemModel', () => {
 		expect((await models().userItem().byUserId(user1.id)).length).toBe(5);
 	});
 
+	test('should process orphaned items mixed with valid items across batches', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+		const { user: user2 } = await createUserAndSession(2);
+
+		await createItemTree3(user1.id, '', '', [
+			{ id: '000000000000000000000000000000F1' },
+		]);
+
+		await createItemTree3(user2.id, '', '', [
+			{ id: '000000000000000000000000000000F2' },
+			{ id: '000000000000000000000000000000F3' },
+			{ id: '000000000000000000000000000000F4' },
+			{ id: '000000000000000000000000000000F5' },
+		]);
+
+		const f4 = await models().item().loadByJopId(user2.id, '000000000000000000000000000000F4');
+		await db()('user_items').where('item_id', '=', f4.id).delete();
+		await db()('users').where('id', '=', user1.id).delete();
+		await db()('user_items').where('user_id', '=', user1.id).delete();
+
+		await models().item().processOrphanedItems({ batchSize: 2 });
+
+		const items = await models().item().all();
+		expect(items.map(i => i.name).sort()).toEqual([
+			'000000000000000000000000000000F2.md',
+			'000000000000000000000000000000F3.md',
+			'000000000000000000000000000000F4.md',
+			'000000000000000000000000000000F5.md',
+		]);
+		expect((await models().userItem().byUserId(user2.id)).length).toBe(4);
+	});
+
 	test('should return multiple item contents', async () => {
 		const { user: user1 } = await createUserAndSession(1);
 
@@ -607,6 +726,103 @@ describe('ItemModel', () => {
 		})()).rejects.toThrow();
 
 		await models().item().delete('00000000000000000000000000000003', { allowNoOp: true });
+	});
+
+	test('itemToJoplinItem should default deleted_time to 0 when the item content has none', async () => {
+		const makeRow = (content: object): Item => ({
+			jop_type: ModelType.Note,
+			content: Buffer.from(JSON.stringify(content)),
+		});
+
+		const oldNote = models().item().itemToJoplinItem(makeRow({ type_: ModelType.Note, title: 'Ping' }));
+		expect(oldNote.deleted_time).toBe(0);
+
+		const trashedNote = models().item().itemToJoplinItem(makeRow({ type_: ModelType.Note, title: 'Ping', deleted_time: 123 }));
+		expect(trashedNote.deleted_time).toBe(123);
+	});
+
+	test('should update the item when it was created by a concurrent request', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+
+		// Simulates a client retrying an upload while the original request is still being
+		// processed: the item does not exist when the caller checks for it, but does by the
+		// time it is inserted.
+		const name = `.resource/${'a'.repeat(32)}`;
+
+		await models().item().saveForUser(user1.id, {
+			name,
+			content: Buffer.from('original'),
+		});
+
+		const logSpy = jest.spyOn(Logger.prototype, 'log');
+
+		const savedItem = await models().item().saveForUser(user1.id, {
+			name,
+			content: Buffer.from('retried'),
+		});
+
+		// The recovered constraint error must not be logged, as it counts towards error alerts
+		expect(logSpy.mock.calls.filter(call => call[0] === LogLevel.Error)).toEqual([]);
+		logSpy.mockRestore();
+
+		const allItems = await models().item().all();
+		expect(allItems.length).toBe(1);
+		expect(savedItem.id).toBe(allItems[0].id);
+
+		const content = await models().item().loadWithContent(savedItem.id);
+		expect(content.content.toString()).toBe('retried');
+	});
+
+	test('should not update an orphaned item when the unique constraint fails', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+		const name = `.resource/${'a'.repeat(32)}`;
+
+		const orphanedItem = await models().item().saveForUser(user1.id, { name, content: Buffer.from('original') });
+		await db()('user_items').where('item_id', '=', orphanedItem.id).delete();
+
+		await expectHttpError(async () => models().item().saveForUser(user1.id, { name, content: Buffer.from('retried') }), ErrorConflict.httpCode);
+	});
+
+	test('should not change the item type when it was created by a concurrent request', async () => {
+		const { user: user1 } = await createUserAndSession(1);
+		const name = `${'a'.repeat(32)}.md`;
+
+		const item = await models().item().saveForUser(user1.id, { name, jop_type: ModelType.Note, content: Buffer.from('') });
+
+		await expectHttpError(async () => models().item().saveForUser(user1.id, { name, jop_type: ModelType.Folder, content: Buffer.from('') }), ErrorUnprocessableEntity.httpCode);
+		expect((await models().item().load(item.id)).jop_type).toBe(ModelType.Note);
+	});
+
+	test('should pick the same item consistently when a user has access to several items with the same name', async () => {
+		const { user1, noteId, name, share, sharedItem, privateItem } = await createSharedAndPrivateCopies();
+
+		const upload = async (shareId: string, title: string) => {
+			await msleep(2);
+			await models().item().saveFromRawContent(user1, { name, body: Buffer.from(makeNoteSerializedBody({ id: noteId, share_id: shareId, title })) });
+		};
+		const titleOf = async (itemId: string) => (await models().item().loadAsJoplinItem<NoteEntity>(itemId)).title;
+
+		await upload(share.id, 'shared copy');
+		expect(await titleOf(sharedItem.id)).toBe('shared copy');
+		expect((await models().item().load(privateItem.id)).jop_share_id).toBe('');
+		expect((await models().item().loadByName(user1.id, name)).id).toBe(sharedItem.id);
+
+		await upload('', 'private copy');
+		expect(await titleOf(privateItem.id)).toBe('private copy');
+		expect(await titleOf(sharedItem.id)).toBe('shared copy');
+		expect((await models().item().load(sharedItem.id)).jop_share_id).toBe(share.id);
+		expect((await models().item().loadByName(user1.id, name)).id).toBe(privateItem.id);
+	});
+
+	test('should update the user\'s own item when a concurrent request created it and the user has access to another item with the same name', async () => {
+		const { user1, user2, name, sharedItem, privateItem } = await createSharedAndPrivateCopies();
+		await msleep(2);
+		await models().item().saveForUser(user2.id, { id: sharedItem.id, content: Buffer.from('shared') });
+
+		const savedItem = await models().item().saveForUser(user1.id, { name, content: Buffer.from('retried') });
+
+		expect(savedItem.id).toBe(privateItem.id);
+		expect((await models().item().load(sharedItem.id)).owner_id).toBe(user2.id);
 	});
 
 });

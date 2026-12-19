@@ -1,23 +1,36 @@
 import * as React from 'react';
-import { TextInput, TouchableOpacity, Linking, View, StyleSheet, Text, Button, ScrollView, TextStyle } from 'react-native';
-import { connect } from 'react-redux';
+import { TextInput, TouchableOpacity, Linking, View, StyleSheet, Text, Button, ScrollView, TextStyle, Platform } from 'react-native';
+import { connect, useDispatch, useSelector } from 'react-redux';
 import ScreenHeader from '../ScreenHeader';
 import { themeStyle } from '../global-style';
 import EncryptionService from '@joplin/lib/services/e2ee/EncryptionService';
 import { _ } from '@joplin/lib/locale';
 import time from '@joplin/lib/time';
-import { decryptedStatText, enableEncryptionConfirmationMessages, onSavePasswordClick, useInputMasterPassword, useInputPasswords, usePasswordChecker, useStats } from '@joplin/lib/components/EncryptionConfigScreen/utils';
+import { decryptedStatText, enableEncryptionConfirmationMessages, onSavePasswordClick, useHasUnknownEncryptionMethodKeysMessage, useInputMasterPassword, useInputPasswords, usePasswordChecker, useStats } from '@joplin/lib/components/EncryptionConfigScreen/utils';
 import { MasterKeyEntity } from '@joplin/lib/services/e2ee/types';
 import { State } from '@joplin/lib/reducer';
-import { masterKeyEnabled, SyncInfo } from '@joplin/lib/services/synchronizer/syncInfoUtils';
-import { getDefaultMasterKey, setupAndDisableEncryption, toggleAndSetupEncryption } from '@joplin/lib/services/e2ee/utils';
+import { localSyncInfoSelector, masterKeyEnabled } from '@joplin/lib/services/synchronizer/syncInfoUtils';
+import { disableEncryptionConfirmationMessage, getDefaultMasterKey, getMasterPasswordStatusMessage, isKnownEncryptionMethod, MasterPasswordStatus, setupAndDisableEncryption, toggleAndSetupEncryption } from '@joplin/lib/services/e2ee/utils';
 import { useMemo, useState } from 'react';
 import { Divider, List } from 'react-native-paper';
 import shim from '@joplin/lib/shim';
+import usePpkValidityChecker from '@joplin/lib/components/shared/config/e2ee/usePpkValidityChecker';
+import usePublicKeyFingerprint from '@joplin/lib/components/shared/config/e2ee/usePublicKeyFingerprint';
+import { PublicPrivateKeyPair } from '@joplin/lib/services/e2ee/ppk/ppk';
+import isJoplinServerVariant from '@joplin/lib/models/utils/isJoplinServerVariant';
+import { AppState } from '../../utils/types';
+
+const allMasterPasswordKeysStoredInUnknownFormat = (keyIds: string[], allKeys: MasterKeyEntity[]) => {
+	return keyIds.length > 0 && keyIds.every(id => {
+		const masterKey = allKeys.find(key => key.id === id);
+		return !!masterKey && !isKnownEncryptionMethod(masterKey.encryption_method);
+	});
+};
 
 interface Props {
 	themeId: number;
 	masterKeys: MasterKeyEntity[];
+	ppk: PublicPrivateKeyPair;
 	passwords: Record<string, string>;
 	notLoadedMasterKeys: string[];
 	encryptionEnabled: boolean;
@@ -30,7 +43,7 @@ const EncryptionConfigScreen = (props: Props) => {
 	const [passwordPromptAnswer, setPasswordPromptAnswer] = useState('');
 	const [passwordPromptConfirmAnswer, setPasswordPromptConfirmAnswer] = useState('');
 	const stats = useStats();
-	const { passwordChecks, masterPasswordKeys } = usePasswordChecker(props.masterKeys, props.activeMasterKeyId, props.masterPassword, props.passwords);
+	const { passwordChecks, masterPasswordKeys, masterPasswordStatus } = usePasswordChecker(props.masterKeys, props.activeMasterKeyId, props.masterPassword, props.passwords);
 	const { inputPasswords, onInputPasswordChange } = useInputPasswords(props.passwords);
 	const { inputMasterPassword, onMasterPasswordSave, onMasterPasswordChange } = useInputMasterPassword(props.masterKeys, props.activeMasterKeyId);
 	const [showDisabledKeys, setShowDisabledKeys] = useState(false);
@@ -69,6 +82,27 @@ const EncryptionConfigScreen = (props: Props) => {
 				fontSize: theme.fontSize,
 				color: theme.color,
 			},
+			warningText: {
+				...theme.normalText,
+				color: theme.color,
+			},
+			warningTextBold: {
+				fontWeight: 'bold',
+			},
+			warningBox: {
+				marginBottom: theme.itemMarginBottom,
+				backgroundColor: theme.warningBackgroundColor,
+				paddingTop: 5,
+				paddingBottom: 5,
+				paddingLeft: 10,
+				paddingRight: 10,
+			},
+			masterPasswordLabel: {
+				...theme.normalText,
+				flex: 0,
+				flexBasis: 'auto',
+				marginRight: 5,
+			},
 			normalTextInput: {
 				margin: 10,
 				color: theme.color,
@@ -77,11 +111,15 @@ const EncryptionConfigScreen = (props: Props) => {
 			},
 			container: {
 				flex: 1,
+				flexBasis: 'auto',
 				padding: theme.margin,
 			},
 			disabledContainer: {
 				paddingLeft: theme.margin,
 				paddingRight: theme.margin,
+			},
+			unknownKeyFormatMessage: {
+				paddingTop: theme.margin,
 			},
 		});
 	}, [theme]);
@@ -141,6 +179,9 @@ const EncryptionConfigScreen = (props: Props) => {
 					accessibilityRole='header'
 				>{_('Master Key %s', mk.id.substr(0, 6))}</Text>
 				<Text style={styles.normalText}>{_('Created: %s', time.formatMsToLocal(mk.created_time))}</Text>
+				{!isKnownEncryptionMethod(mk.encryption_method) && (
+					<Text style={styles.normalText}>{_('Status: Unsupported key format')}</Text>
+				)}
 				<View style={{ flexDirection: 'row', alignItems: 'center' }}>
 					<Text style={{ flex: 0, fontSize: theme.fontSize, marginRight: 10, color: theme.color }}>{_('Password:')}</Text>
 					{renderPasswordInput(mk.id)}
@@ -255,11 +296,16 @@ const EncryptionConfigScreen = (props: Props) => {
 			borderBottomColor: theme.dividerColor,
 		};
 
-		if (passwordChecks['master']) {
+		if (
+			passwordChecks['master'] ||
+			allMasterPasswordKeysStoredInUnknownFormat(
+				Object.keys(masterPasswordKeys), props.masterKeys,
+			)
+		) {
 			return (
 				<View style={{ display: 'flex', flexDirection: 'row', alignItems: 'center' }}>
-					<Text style={{ ...styles.normalText, flex: 0, marginRight: 5 }}>{_('Master password:')}</Text>
-					<Text style={{ ...styles.normalText, fontWeight: 'bold' }}>{_('Loaded')}</Text>
+					<Text style={styles.masterPasswordLabel}>{_('Master password:')}</Text>
+					<Text style={{ ...styles.normalText, fontWeight: 'bold' }}>{getMasterPasswordStatusMessage(masterPasswordStatus)}</Text>
 				</View>
 			);
 		} else {
@@ -291,6 +337,18 @@ const EncryptionConfigScreen = (props: Props) => {
 		}
 	};
 
+	const renderPpkSection = () => {
+		if (!props.masterPassword) return null;
+
+		return <PpkValidityChecker
+			password={props.masterPassword}
+			passwordStatus={masterPasswordStatus}
+			headerStyle={styles.titleText}
+			textStyle={styles.normalText}
+			ppk={props.ppk}
+		/>;
+	};
+
 	for (const enabledKey of props.masterKeys.filter(mk => masterKeyEnabled(mk))) {
 		mkComps.push(renderMasterKey(enabledKey));
 
@@ -304,7 +362,7 @@ const EncryptionConfigScreen = (props: Props) => {
 
 	const onToggleButtonClick = async () => {
 		if (props.encryptionEnabled) {
-			const ok = await shim.showConfirmationDialog(_('Disabling encryption means *all* your notes and attachments are going to be re-synchronised and sent unencrypted to the sync target. Do you wish to continue?'));
+			const ok = await shim.showConfirmationDialog(disableEncryptionConfirmationMessage());
 			if (!ok) return;
 
 			try {
@@ -360,22 +418,31 @@ const EncryptionConfigScreen = (props: Props) => {
 		</View>
 	</List.Accordion> : null;
 
+	const unknownKeyFormatText = useHasUnknownEncryptionMethodKeysMessage(props.masterKeys);
+	const unknownKeyFormatMessage = !!unknownKeyFormatText && <View style={styles.warningBox}>
+		<Text
+			style={styles.warningText}
+		><Text style={styles.warningTextBold}>{_('Warning: ')}</Text>{unknownKeyFormatText}</Text>
+	</View>;
+
 	return (
 		<View style={rootStyle}>
 			<ScreenHeader title={_('Encryption Config')} />
 			<ScrollView>
 				<View style={styles.container}>
-					<View style={{ backgroundColor: theme.warningBackgroundColor, paddingTop: 5, paddingBottom: 5, paddingLeft: 10, paddingRight: 10 }}>
-						<Text>{_('For more information about End-To-End Encryption (E2EE) and advice on how to enable it please check the documentation:')}</Text>
+					<View style={styles.warningBox}>
+						<Text style={styles.warningText}>{_('For more information about End-To-End Encryption (E2EE) and advice on how to enable it please check the documentation:')}</Text>
 						<TouchableOpacity
 							onPress={() => {
 								void Linking.openURL('https://joplinapp.org/help/apps/sync/e2ee');
 							}}
 							accessibilityRole='link'
 						>
-							<Text>https://joplinapp.org/help/apps/sync/e2ee</Text>
+							<Text style={styles.warningText}>https://joplinapp.org/help/apps/sync/e2ee</Text>
 						</TouchableOpacity>
 					</View>
+
+					{unknownKeyFormatMessage}
 
 					<Text
 						style={styles.titleText}
@@ -386,6 +453,7 @@ const EncryptionConfigScreen = (props: Props) => {
 					{renderMasterPassword()}
 					{toggleButton}
 					{passwordPromptComp}
+					{renderPpkSection()}
 					{mkComps}
 					{nonExistingMasterKeySection}
 				</View>
@@ -397,7 +465,7 @@ const EncryptionConfigScreen = (props: Props) => {
 };
 
 export default connect((state: State) => {
-	const syncInfo = new SyncInfo(state.settings['syncInfoCache']);
+	const syncInfo = localSyncInfoSelector(state);
 
 	return {
 		themeId: state.settings.theme,
@@ -406,6 +474,78 @@ export default connect((state: State) => {
 		encryptionEnabled: syncInfo.e2ee,
 		activeMasterKeyId: syncInfo.activeMasterKeyId,
 		notLoadedMasterKeys: state.notLoadedMasterKeys,
+		ppk: syncInfo.ppk,
 		masterPassword: state.settings['encryption.masterPassword'],
 	};
 })(EncryptionConfigScreen);
+
+interface PpkValidityCheckerExtendedProps {
+	password: string;
+	passwordStatus: MasterPasswordStatus;
+	ppk: PublicPrivateKeyPair|undefined;
+
+	headerStyle: TextStyle;
+	textStyle: TextStyle;
+}
+
+const PpkValidityChecker: React.FC<PpkValidityCheckerExtendedProps> = props => {
+	const themeId = useSelector((state: AppState) => state.settings.theme);
+	const styles = useMemo(() => {
+		const theme = themeStyle(themeId);
+		return StyleSheet.create({
+			fingerprint: {
+				fontFamily: Platform.select({ ios: 'ui-monospace', default: 'monospace' }),
+			},
+			container: {
+				marginTop: theme.itemMarginTop,
+				marginBottom: theme.itemMarginBottom,
+				flexDirection: 'column',
+			},
+			buttonContainer: { flexDirection: 'row', gap: 4 },
+			helpText: {
+				marginBottom: theme.itemMarginBottom,
+			},
+		});
+	}, [themeId]);
+
+	const dispatch = useDispatch();
+	const invalidRemotePpk = useSelector((state: AppState) => state.mustFixPpk);
+	const { valid, message, onResetPpk, onShowInvalidPpkHelp, resetting } = usePpkValidityChecker({
+		...props,
+		dispatch,
+		invalidPpk: invalidRemotePpk,
+	});
+	const fingerprint = usePublicKeyFingerprint(props.ppk);
+	const supportsSharing = useSelector((state: AppState) => isJoplinServerVariant(state.settings['sync.target']));
+
+	const messageComponent = message && (
+		<View>
+			<Text style={props.textStyle}>{message}</Text>
+			<View style={styles.buttonContainer}>
+				<Button onPress={onShowInvalidPpkHelp} title={_('Help')}/>
+				<Button onPress={onResetPpk} title={_('Regenerate key pair')} disabled={resetting}/>
+			</View>
+		</View>
+	);
+	const publicKeyFingerprintComponent = valid && !!supportsSharing && !!fingerprint && (
+		<View>
+			<Text style={props.textStyle}>
+				{_('Public key fingerprint:')}{' '}
+				<Text style={styles.fingerprint} selectable>{fingerprint}</Text>
+			</Text>
+		</View>
+	);
+
+	return (messageComponent || publicKeyFingerprintComponent) ? <View style={styles.container}>
+		<Text
+			style={props.headerStyle}
+			accessibilityRole='header'
+		>{_('Public-private key pair')}</Text>
+		<Text style={[styles.helpText, props.textStyle]}>
+			{_('Public-private key pairs are used when sending and receiving share invitations.')}
+		</Text>
+		{messageComponent}
+		{publicKeyFingerprintComponent}
+	</View> : null;
+};
+

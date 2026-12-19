@@ -49,6 +49,7 @@
 	],
 	"ignoreDeps": [
 		"@babel/core",
+		"node-gyp",
 		// ProseMirror and CodeMirror often need to be deduplicated after updating (e.g. with
 		// yarn dedupe 'prosemirror-*'). Renovate doesn't do this, and, without the deduplication,
 		// multiple instances of some parts of the libraries can be loaded, breaking parts of the editor. 
@@ -72,10 +73,22 @@
 		"@lezer/common",
 		"@lezer/highlight",
 		"@lezer/markdown",
+
+		"prosemirror-commands",
+		"prosemirror-dropcursor",
+		"prosemirror-example-setup",
+		"prosemirror-gapcursor",
+		"prosemirror-history",
+		"prosemirror-inputrules",
+		"prosemirror-keymap",
 		"prosemirror-model",
+		"prosemirror-schema-list",
+		"prosemirror-search",
 		"prosemirror-state",
-		"prosemirror-view",
 		"prosemirror-tables",
+		"prosemirror-transform",
+		"prosemirror-view",
+
 		// Does not use semver
 		"@dr.pogodin/react-native-fs",
 		"@fortawesome/fontawesome-svg-core",
@@ -150,6 +163,9 @@
 		"cocoapods",
 		"@react-native/metro-config",
 		"@react-native/babel-preset",
+		"nitrogen",
+		"react-native-nitro-modules",
+		"xcodeproj",
 
 		// We currently don't have automated tests that verify that the
 		// sidemenus work correctly in the mobile app. Because an update to
@@ -159,6 +175,7 @@
 		"react-native-reanimated",
 
 		// Cannot upgrade further due to ESM support
+		"nanoid",
 		"node-fetch",
 		"execa",
 		"open",
@@ -238,13 +255,11 @@
 
 		"react-test-renderer",
 
-		// Don't upgrade katex and mermaid automatically because we need to run
-		// `yarn buildAssets` after the package has been updated
-		"katex",
-		"mermaid",
-
 		// We keep using v5 for now. Upgrading to v7 would require updating the icon names.
 		"@fortawesome/fontawesome-free",
+
+		// Don't think we use it - should be removed from fork-sax package
+		"tap",
 	],
 	"packageRules": [
 		// The React Monorepo rule appears to be automatically enabled, but the PR will usually fail
@@ -295,16 +310,40 @@
 			"extends": ["schedule:monthly"],
 			"matchPackagePatterns": [
 				// If the apps build and all tests pass, we can assume that Yarn
-				// and TypeScript are safe to upgrade. They are frequently
-				// updated so having them here reduces noise.
+				// is safe to upgrade. It is frequently updated so having it here
+				// reduces noise.
 				"eslint",
-				"eslint-*",
-				"jest",
-				"jest-*",
-				"@typescript-eslint/*",
 				"yarn",
-				"typescript",
 				"prettier",
+			],
+		},
+
+		// TypeScript and Jest have their own groups so that a difficult major upgrade of
+		// one doesn't block the others. Patterns are regexes, hence the anchors.
+		{
+			"matchUpdateTypes": ["major", "minor", "patch"],
+			"automerge": true,
+			"groupName": "typescript",
+			"labels": ["automerge"],
+			"extends": ["schedule:monthly"],
+			"matchPackagePatterns": [
+				"^typescript$",
+			],
+		},
+
+		{
+			"matchUpdateTypes": ["major", "minor", "patch"],
+			"automerge": true,
+			"groupName": "jest",
+			"labels": ["automerge"],
+			"extends": ["schedule:monthly"],
+			"matchPackagePatterns": [
+				"^jest$",
+				"^jest-",
+				"^@jest/",
+				"^babel-jest$",
+				"^ts-jest$",
+				"^@types/jest",
 			],
 		},
 

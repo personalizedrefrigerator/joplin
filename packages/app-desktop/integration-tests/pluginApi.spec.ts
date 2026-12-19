@@ -3,6 +3,22 @@ import { test, expect } from './util/test';
 import MainScreen from './models/MainScreen';
 import { msleep, Second } from '@joplin/utils/time';
 import setSettingValue from './util/setSettingValue';
+import { ElectronApplication } from '@playwright/test';
+
+// Runs the test plugin command that opens GotoAnything in "controlled" mode, where the selected item is
+// returned to the plugin. This can't use `goToAnything.runCommand`, which waits for the dialog to
+// close, because the command immediately opens it again.
+const openGotoAnythingFromPlugin = async (app: ElectronApplication, mainScreen: MainScreen) => {
+	const goToAnything = mainScreen.goToAnything;
+	await goToAnything.open(app);
+	await goToAnything.inputLocator.fill(':testPickNoteWithGotoAnything');
+	await goToAnything.containerLocator.locator('.match-highlight').first().waitFor();
+	await goToAnything.inputLocator.press('Enter');
+
+	// The command palette closes, then the dialog is opened again by the plugin with an empty input
+	await expect(goToAnything.inputLocator).toHaveValue('');
+	return goToAnything;
+};
 
 test.describe('pluginApi', () => {
 	test('the editor.setText command should update the current note (use RTE: false)', async ({ startAppWithPlugins }) => {
@@ -11,8 +27,8 @@ test.describe('pluginApi', () => {
 		await mainScreen.createNewNote('First note');
 		const editor = mainScreen.noteEditor;
 
-		await editor.focusCodeMirrorEditor();
-		await mainWindow.keyboard.type('This content should be overwritten.');
+		const markdownEditor = await editor.showMarkdownEditor();
+		await markdownEditor.typeText('This content should be overwritten.');
 
 		await editor.expectToHaveText('This content should be overwritten.');
 		await mainScreen.goToAnything.runCommand(app, 'testUpdateEditorText');
@@ -24,6 +40,42 @@ test.describe('pluginApi', () => {
 
 		await editor.expectToHaveText('PASS');
 	});
+
+	test('the gotoAnything command should return the note picked by the user', async ({ startAppWithPlugins }) => {
+		const { app, mainWindow } = await startAppWithPlugins(['resources/test-plugins/execCommand.js']);
+		const mainScreen = await new MainScreen(mainWindow).setup();
+		await mainScreen.createNewNote('Note to pick');
+		const editor = mainScreen.noteEditor;
+		await editor.showMarkdownEditor();
+
+		const goToAnything = await openGotoAnythingFromPlugin(app, mainScreen);
+		const result = goToAnything.resultLocator('Note to pick');
+		await goToAnything.searchForWithRetry('Note to pick', result);
+		await result.click();
+
+		await editor.expectToHaveText('Result: {"type":1,"title":"Note to pick"}');
+	});
+
+	for (const method of ['Escape key', 'click outside'] as const) {
+		test(`the gotoAnything command should return null when the dialog is dismissed with the ${method}`, async ({ startAppWithPlugins }) => {
+			const { app, mainWindow } = await startAppWithPlugins(['resources/test-plugins/execCommand.js']);
+			const mainScreen = await new MainScreen(mainWindow).setup();
+			await mainScreen.createNewNote('Test note');
+			const editor = mainScreen.noteEditor;
+			await editor.showMarkdownEditor();
+
+			const goToAnything = await openGotoAnythingFromPlugin(app, mainScreen);
+
+			if (method === 'Escape key') {
+				await goToAnything.inputLocator.press('Escape');
+			} else {
+				await goToAnything.containerLocator.click({ position: { x: 0, y: 0 } });
+			}
+
+			await goToAnything.expectToBeClosed();
+			await editor.expectToHaveText('Result: null');
+		});
+	}
 
 	test('should return form data from the dialog API', async ({ startAppWithPlugins }) => {
 		const { app, mainWindow } = await startAppWithPlugins(['resources/test-plugins/dialogs.js']);
@@ -52,6 +104,7 @@ test.describe('pluginApi', () => {
 		await mainScreen.createNewNote('Dialog test note');
 
 		const editor = mainScreen.noteEditor;
+		const markdownEditor = await editor.showMarkdownEditor();
 		const expectVisible = async (visible: boolean) => {
 			// Check UI visibility
 			if (visible) {
@@ -64,8 +117,7 @@ test.describe('pluginApi', () => {
 			await expect.poll(async () => {
 				await mainScreen.goToAnything.runCommand(app, 'getTestDialogVisibility');
 
-				const editorContent = await editor.contentLocator();
-				return editorContent.textContent();
+				return markdownEditor.container.textContent();
 			}).toBe(JSON.stringify({
 				visible: visible,
 				active: visible,
@@ -129,12 +181,13 @@ test.describe('pluginApi', () => {
 		await mainScreen.createNewNote('Test note');
 		const toggleButton = mainScreen.noteEditor.toggleEditorPluginButton;
 
-		// Initially, the toggle button should be visible, and so should the default editor.
-		await expect(mainScreen.noteEditor.codeMirrorEditor).toBeAttached();
-		await toggleButton.click();
+		// Initially, the toggle button should be visible
+		const markdownEditor = await mainScreen.noteEditor.showMarkdownEditor();
 
+		await toggleButton.click();
 		const pluginFrame = mainScreen.noteEditor.editorPluginFrame;
 		await expect(pluginFrame).toBeAttached();
+		await expect(markdownEditor.container).not.toBeAttached();
 
 		// Should describe the frame
 		const frameViewIdLabel = pluginFrame.contentFrame().locator('#view-id-base');
@@ -146,7 +199,7 @@ test.describe('pluginApi', () => {
 
 		// Clicking toggle again should dismiss the editor plugins
 		await toggleButton.click();
-		await expect(mainScreen.noteEditor.codeMirrorEditor).toBeAttached();
+		await expect(markdownEditor.container).toBeAttached();
 		await expect(pluginFrame).not.toBeAttached();
 	});
 
@@ -156,8 +209,8 @@ test.describe('pluginApi', () => {
 		await mainScreen.createNewNote('Test note');
 
 		const noteEditor = mainScreen.noteEditor;
-		await noteEditor.focusCodeMirrorEditor();
-		await mainWindow.keyboard.type('Initial content.');
+		const markdownEditor = await noteEditor.showMarkdownEditor();
+		await markdownEditor.typeText('Initial content.');
 
 		const toggleButton = noteEditor.toggleEditorPluginButton;
 		await toggleButton.click();
@@ -168,19 +221,67 @@ test.describe('pluginApi', () => {
 		const pluginFrameContent = pluginFrame.contentFrame();
 		await expect(pluginFrameContent.getByText('Loaded!')).toBeAttached();
 
+		// The plugin only knows which note to save after its first onUpdate event.
+		await expect(pluginFrameContent.locator('#note-id')).not.toBeEmpty();
+
 		// Editor plugin tests should pass
 		await mainScreen.goToAnything.runCommand(app, 'testEditorPluginSave-test-editor-plugin');
 
 		// Should have saved
 		await toggleButton.click();
 		const expectedUpdatedText = 'Changed by test-editor-plugin';
-		await expect(noteEditor.codeMirrorEditor).toHaveText(expectedUpdatedText);
+		await noteEditor.expectToHaveText(expectedUpdatedText);
 
 		// Regression test: Historically the editor's content would very briefly be correct, then
 		// almost immediately be replaced with the old content. Doing another check after a brief
 		// delay should cause the test to fail if this bug returns:
 		await msleep(Second);
-		await expect(noteEditor.codeMirrorEditor).toHaveText(expectedUpdatedText);
+		await noteEditor.expectToHaveText(expectedUpdatedText);
+	});
+
+	test('"Link to note" should insert the link in the plugin editor when it is displayed', async ({ startAppWithPlugins }) => {
+		const { app, mainWindow } = await startAppWithPlugins(['resources/test-plugins/editorPluginInsertText.js']);
+		const mainScreen = await new MainScreen(mainWindow).setup();
+		await mainScreen.createNewNote('Target note');
+		await mainScreen.createNewNote('Test note');
+
+		const noteEditor = mainScreen.noteEditor;
+		const markdownEditor = await noteEditor.showMarkdownEditor();
+		// Also triggers the activation check of the editor plugin
+		await markdownEditor.typeText('Initial content.');
+		await noteEditor.toggleEditorPluginButton.click();
+		const pluginFrameContent = noteEditor.editorPluginFrame.contentFrame();
+		await expect(pluginFrameContent.getByText('Loaded!')).toBeAttached();
+
+		const goToAnything = mainScreen.goToAnything;
+		await goToAnything.openLinkToNote(app);
+		const result = goToAnything.resultLocator('Target note');
+		await goToAnything.searchForWithRetry('Target not', result);
+		await result.click();
+		await goToAnything.expectToBeClosed();
+
+		await expect(pluginFrameContent.locator('#inserted-text')).toHaveText(/^\[Target note\]\(:\/[a-f0-9]{32}\)$/);
+
+		// The note itself has not been modified
+		await noteEditor.toggleEditorPluginButton.click();
+		await noteEditor.expectToHaveText('Initial content.');
+	});
+
+	test('"Insert time" should insert the text in the plugin editor when it is displayed', async ({ startAppWithPlugins }) => {
+		const { app, mainWindow } = await startAppWithPlugins(['resources/test-plugins/editorPluginInsertText.js']);
+		const mainScreen = await new MainScreen(mainWindow).setup();
+		await mainScreen.createNewNote('Test note');
+
+		const noteEditor = mainScreen.noteEditor;
+		const markdownEditor = await noteEditor.showMarkdownEditor();
+		await markdownEditor.typeText('Initial content.');
+		await noteEditor.toggleEditorPluginButton.click();
+		const pluginFrameContent = noteEditor.editorPluginFrame.contentFrame();
+		await expect(pluginFrameContent.getByText('Loaded!')).toBeAttached();
+
+		await mainScreen.goToAnything.runCommand(app, 'insertDateTime');
+
+		await expect(pluginFrameContent.locator('#inserted-text')).toHaveText(/\d/);
 	});
 
 	test('should support hiding and showing panels', async ({ startAppWithPlugins }) => {
@@ -222,8 +323,8 @@ test.describe('pluginApi', () => {
 
 		// Verify the working plugin is functional
 		const editor = mainScreen.noteEditor;
-		await editor.focusCodeMirrorEditor();
-		await mainWindow.keyboard.type('Should be overwritten.');
+		const markdownEditor = await editor.showMarkdownEditor();
+		await markdownEditor.typeText('Should be overwritten.');
 		await mainScreen.goToAnything.runCommand(app, 'testUpdateEditorText');
 		await editor.expectToHaveText('PASS');
 	});

@@ -5,12 +5,14 @@ import Setting from '../../models/Setting';
 import BaseItem from '../../models/BaseItem';
 import { State } from '../../reducer';
 import { PublicPrivateKeyPair } from '../e2ee/ppk/ppk';
-import { MasterKeyEntity } from '../e2ee/types';
+import { MasterKeyEntity, NoteLockKeyEntity } from '../e2ee/types';
 import { compareVersions } from 'compare-versions';
 import { _ } from '../../locale';
 import JoplinError from '../../JoplinError';
 import { ErrorCode } from '../../errors';
-const fastDeepEqual = require('fast-deep-equal');
+import fastDeepEqual = require('fast-deep-equal');
+import { createSelector } from 'reselect';
+import isNoteLockEnabled from '../noteLock/isNoteLockEnabled';
 
 const logger = Logger.create('syncInfoUtils');
 
@@ -34,6 +36,11 @@ export interface SyncInfoValuePublicPrivateKeyPair {
 	updatedTime: number;
 }
 
+// The sync target's note lock key, parked while a sync is stopped on a conflict.
+export interface NoteLockKeyConflict {
+	noteLockKey: NoteLockKeyEntity;
+}
+
 // This should be set to the client version whenever we require all the clients to be at the same
 // version in order to synchronise. One example is when adding support for the trash feature - if an
 // old client that doesn't know about this feature synchronises data with a new client, the notes
@@ -43,11 +50,23 @@ export interface SyncInfoValuePublicPrivateKeyPair {
 //
 // `appMinVersion_` should really just be a constant but for testing purposes it can be changed
 // using `setAppMinVersion()`
-let appMinVersion_ = '3.0.0';
+let appMinVersion_ = '3.7.0';
 
 export const setAppMinVersion = (v: string) => {
+	const previous = appMinVersion_;
 	appMinVersion_ = v;
+
+	return {
+		reset: () => {
+			appMinVersion_ = previous;
+		},
+	};
 };
+
+// 2026-07-10: Joplin 3.6 now supports the Joplin 3.7.0 sync format. This allows the 3.6 stable release
+// to sync with clients that have been upgraded to Joplin 3.7.
+const forwardCompatibleAppMinVersion = '3.7.0';
+
 
 export function onRevisionServiceSettingsChanged(key: string, value: unknown) {
 	if (key !== 'revisionService.enabled' && key !== 'revisionService.ttlDays') return;
@@ -72,10 +91,9 @@ export async function migrateLocalSyncInfo(db: JoplinDatabase) {
 	// TODO: if the sync info is changed, there should be steps to migrate from
 	// v3 to v4, v4 to v5, etc.
 
-	const masterKeys = await db.selectAll('SELECT * FROM master_keys');
+	const masterKeys: MasterKeyEntity[] = await db.selectAll('SELECT * FROM master_keys');
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	const masterKeyMap: Record<string, any> = {};
+	const masterKeyMap: Record<string, MasterKeyEntity> = {};
 	for (const mk of masterKeys) masterKeyMap[mk.id] = mk;
 
 	const syncInfo = new SyncInfo();
@@ -97,10 +115,16 @@ export async function migrateLocalSyncInfo(db: JoplinDatabase) {
 	//   most likely not what the user wants.
 	syncInfo.setKeyTimestamp('e2ee', 0);
 	syncInfo.setKeyTimestamp('activeMasterKeyId', 0);
-	syncInfo.revisionServiceEnabled = Setting.value('revisionService.enabled');
-	syncInfo.revisionServiceTtlDays = Setting.value('revisionService.ttlDays');
-	syncInfo.setKeyTimestamp('revisionServiceEnabled', 0);
-	syncInfo.setKeyTimestamp('revisionServiceTtlDays', 0);
+
+	// For revisionService.*: stamp the timestamp only when the local value
+	// has been customised. A default value uploaded with a real timestamp
+	// would overwrite another client's customised value on first sync.
+	const localRevisionEnabled = Setting.value('revisionService.enabled');
+	const localRevisionTtlDays = Setting.value('revisionService.ttlDays');
+	syncInfo.revisionServiceEnabled = localRevisionEnabled;
+	syncInfo.revisionServiceTtlDays = localRevisionTtlDays;
+	syncInfo.setKeyTimestamp('revisionServiceEnabled', localRevisionEnabled === Setting.settingMetadata('revisionService.enabled').value ? 0 : Date.now());
+	syncInfo.setKeyTimestamp('revisionServiceTtlDays', localRevisionTtlDays === Setting.settingMetadata('revisionService.ttlDays').value ? 0 : Date.now());
 
 	await saveLocalSyncInfo(syncInfo);
 }
@@ -113,8 +137,7 @@ export async function fetchSyncInfo(api: FileApi): Promise<SyncInfo> {
 	const syncTargetInfoText = await api.get('info.json');
 
 	// Returns version 0 if the sync target is empty
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	let output: any = { version: 0 };
+	let output: { version: number; [key: string]: unknown } = { version: 0 };
 
 	if (syncTargetInfoText) {
 		output = JSON.parse(syncTargetInfoText);
@@ -177,13 +200,94 @@ const fixSyncInfo = (syncInfo: SyncInfo) => {
 
 export function localSyncInfo(): SyncInfo {
 	const output = new SyncInfo(Setting.value('syncInfoCache'));
-	output.appMinVersion = appMinVersion_;
+	// Avoid resetting appMinVersion when operating in forward-compatibility mode. This avoids data loss if the user
+	// switches sync targets (v3.7.0 sync targets contain properties/data unsupported by most older Joplin versions)
+	if (output.appMinVersion !== forwardCompatibleAppMinVersion || compareVersions(appMinVersion_, forwardCompatibleAppMinVersion) > 0) {
+		output.appMinVersion = appMinVersion_;
+	}
 	return fixSyncInfo(output);
 }
 
 export function localSyncInfoFromState(state: State): SyncInfo {
 	return new SyncInfo(state.settings['syncInfoCache']);
 }
+
+// Creating SyncInfo also recreates nested values such as masterKeys. This selector keeps
+// the result referentially stable while syncInfoCache is unchanged, so React hook dependencies
+// do not restart asynchronous work in response to unrelated Redux updates.
+export const localSyncInfoSelector = createSelector(
+	(state: State) => state.settings['syncInfoCache'],
+	cache => new SyncInfo(cache),
+);
+
+export interface MergeSyncInfosOptions {
+	// If there is a distinction, s1 should be local sync info and s2 remote.
+	s1: SyncInfo;
+	s2: SyncInfo;
+	lastS1: SyncInfo|undefined;
+	lastS2: SyncInfo|undefined;
+	resetPropagates?: boolean;
+	hasLocalLockedNotes?: boolean;
+}
+
+type ValueAndTimestamp<Value> = { value: Value; updatedTime: number|undefined };
+
+interface PreferFromLocalOptions<ValueType> {
+	key: string;
+	local: ValueAndTimestamp<ValueType>;
+	lastLocal: ValueAndTimestamp<ValueType>|undefined;
+	remote: ValueAndTimestamp<ValueType>;
+	lastRemote: ValueAndTimestamp<ValueType>|undefined;
+	preferLocalOnTie: boolean;
+}
+
+const shouldPreferFromLocal = <T> ({ key, local, lastLocal, remote, lastRemote, preferLocalOnTie }: PreferFromLocalOptions<T>) => {
+	const remoteWasUpdatedInFuture = remote.updatedTime > Date.now();
+	const localWasUpdatedInFuture = local.updatedTime > Date.now();
+	const hasHistoryTimestamps = lastLocal && lastRemote && lastLocal.updatedTime !== undefined && lastRemote.updatedTime !== undefined;
+
+	if (hasHistoryTimestamps && (remoteWasUpdatedInFuture || localWasUpdatedInFuture)) {
+		// If the local has changed since last sync, but the remote has not, prefer local, even if local.updatedTime < remote.updatedTime.
+		// This handles the case where `updatedTime` was set (e.g. maliciously) to a large value on the sync target
+		const sameLocal = fastDeepEqual(lastLocal, local);
+		const sameRemote = fastDeepEqual(lastRemote, remote);
+		if (!sameLocal && sameRemote && remoteWasUpdatedInFuture) {
+			logger.warn('Overriding future-timestamped key with changed local value. Key:', key);
+			return true;
+		}
+
+		// Handle the case where the current client has an unchanged local value (e.g. previously downloaded from a bad sync target)
+		// with a large timestamp that would override an unchanged remote value:
+		if (sameLocal && !sameRemote && localWasUpdatedInFuture) {
+			logger.warn('Overriding future-timestamped key with changed remote value. Key:', key);
+			return false;
+		}
+	}
+
+	// ?? 0: Migrating existing logic that handles noteLockKey's timestamp being undefined/null
+	const localTimestamp = local.updatedTime ?? 0;
+	const remoteTimestamp = remote.updatedTime ?? 0;
+	if (preferLocalOnTie) {
+		return localTimestamp >= remoteTimestamp;
+	} else {
+		return localTimestamp > remoteTimestamp;
+	}
+};
+
+interface PreferFromS1Options extends MergeSyncInfosOptions {
+	preferS1OnTie?: boolean;
+}
+
+const shouldPreferFromS1 = (key: keyof SyncInfo, { s1, s2, lastS1, lastS2, preferS1OnTie = false }: PreferFromS1Options) => {
+	return shouldPreferFromLocal({
+		key,
+		local: s1.valueAndTimestamp(key),
+		remote: s2.valueAndTimestamp(key),
+		lastLocal: lastS1?.valueAndTimestamp(key),
+		lastRemote: lastS2?.valueAndTimestamp(key),
+		preferLocalOnTie: preferS1OnTie,
+	});
+};
 
 // When deciding which master key should be active we should take into account
 // whether it's been used or not. If it's been used before it should most likely
@@ -213,7 +317,7 @@ export function localSyncInfoFromState(state: State): SyncInfo {
 //
 // 2023-05-30: Additionally, if one key is enabled and the other is not, we
 // always pick the enabled one regardless of usage.
-const mergeActiveMasterKeys = (s1: SyncInfo, s2: SyncInfo, output: SyncInfo) => {
+const mergeActiveMasterKeys = ({ s1, s2, lastS1, lastS2 }: MergeSyncInfosOptions, output: SyncInfo) => {
 	const activeMasterKey1 = getActiveMasterKey(s1);
 	const activeMasterKey2 = getActiveMasterKey(s2);
 	let doDefaultAction = false;
@@ -235,33 +339,80 @@ const mergeActiveMasterKeys = (s1: SyncInfo, s2: SyncInfo, output: SyncInfo) => 
 	}
 
 	if (doDefaultAction) {
-		output.setWithTimestamp(s1.keyTimestamp('activeMasterKeyId') > s2.keyTimestamp('activeMasterKeyId') ? s1 : s2, 'activeMasterKeyId');
+		output.setWithTimestamp(shouldPreferFromS1('activeMasterKeyId', { s1, s2, lastS1, lastS2 }) ? s1 : s2, 'activeMasterKeyId');
 	}
 };
 
-// If there is a distinction, s1 should be local sync info and s2 remote.
-export function mergeSyncInfos(s1: SyncInfo, s2: SyncInfo): SyncInfo {
-	const output: SyncInfo = new SyncInfo();
+const shouldPreferMasterKeyFromS1 = (mk1: MasterKeyEntity, mk2: MasterKeyEntity, { lastS1, lastS2 }: MergeSyncInfosOptions) => {
+	if (mk1.id !== mk2.id) throw new Error('Cannot compare master keys with different IDs');
 
-	output.setWithTimestamp(s1.keyTimestamp('e2ee') > s2.keyTimestamp('e2ee') ? s1 : s2, 'e2ee');
-	output.setWithTimestamp(s1.keyTimestamp('ppk') > s2.keyTimestamp('ppk') ? s1 : s2, 'ppk');
-	output.setWithTimestamp(s1.keyTimestamp('revisionServiceEnabled') > s2.keyTimestamp('revisionServiceEnabled') ? s1 : s2, 'revisionServiceEnabled');
-	output.setWithTimestamp(s1.keyTimestamp('revisionServiceTtlDays') > s2.keyTimestamp('revisionServiceTtlDays') ? s1 : s2, 'revisionServiceTtlDays');
+	const masterKeyToValueAndUpdatedTime = (m: MasterKeyEntity|undefined) => (
+		m ? { value: m, updatedTime: m.updated_time } : undefined
+	);
+
+	return shouldPreferFromLocal({
+		key: `masterKeys.${mk1.id}`,
+		local: masterKeyToValueAndUpdatedTime(mk1),
+		remote: masterKeyToValueAndUpdatedTime(mk2),
+		lastLocal: masterKeyToValueAndUpdatedTime(lastS1?.masterKeys.find(m => m.id === mk1.id)),
+		lastRemote: masterKeyToValueAndUpdatedTime(lastS2?.masterKeys.find(m => m.id === mk1.id)),
+		preferLocalOnTie: true,
+	});
+};
+
+export function mergeSyncInfos(options: MergeSyncInfosOptions): SyncInfo {
+	const output: SyncInfo = new SyncInfo();
+	const { s1, s2, lastS1, lastS2 } = options;
+
+	const newE2ee = shouldPreferFromS1('e2ee', options) ? s1 : s2;
+	if (s1.e2ee && !newE2ee.e2ee) {
+		throw new JoplinError(
+			'E2EE conflict: Encryption has been disabled remotely, but is still enabled locally.',
+			'e2eeEnabledStateConflict',
+		);
+	}
+
+	output.setWithTimestamp(newE2ee, 'e2ee');
+	output.setWithTimestamp(shouldPreferFromS1('ppk', options) ? s1 : s2, 'ppk');
+	output.setWithTimestamp(shouldPreferFromS1('revisionServiceEnabled', options) ? s1 : s2, 'revisionServiceEnabled');
+	output.setWithTimestamp(shouldPreferFromS1('revisionServiceTtlDays', options) ? s1 : s2, 'revisionServiceTtlDays');
 	output.version = s1.version > s2.version ? s1.version : s2.version;
 
-	mergeActiveMasterKeys(s1, s2, output);
+	mergeActiveMasterKeys({ s1, s2, lastS1, lastS2 }, output);
 
 	output.masterKeys = s1.masterKeys.slice();
 
-	for (const mk of s2.masterKeys) {
-		const idx = output.masterKeys.findIndex(m => m.id === mk.id);
+	for (const mk2 of s2.masterKeys) {
+		const idx = output.masterKeys.findIndex(m => m.id === mk2.id);
 		if (idx < 0) {
-			output.masterKeys.push(mk);
+			output.masterKeys.push(mk2);
 		} else {
-			const mk2 = output.masterKeys[idx];
-			output.masterKeys[idx] = mk.updated_time > mk2.updated_time ? mk : mk2;
+			const mk1 = output.masterKeys[idx];
+			output.masterKeys[idx] = shouldPreferMasterKeyFromS1(mk1, mk2, options) ? mk1 : mk2;
 		}
 	}
+
+	let noteLockKeySource: SyncInfo;
+	if (!s2.noteLockKey) {
+		noteLockKeySource = s1;
+	} else if (!s1.noteLockKey) {
+		noteLockKeySource = s2;
+	} else if (s1.noteLockKey.id === s2.noteLockKey.id) {
+		const preferS1 = shouldPreferFromS1('noteLockKey', {
+			...options,
+			// Prefer local note lock keys over remote ones:
+			preferS1OnTie: true,
+		});
+		noteLockKeySource = preferS1 ? s1 : s2;
+	} else if (s1.noteLockKey.syncMigrationId === s2.noteLockKey.syncMigrationId) {
+		noteLockKeySource = options.resetPropagates ? s1 : s2;
+	} else if (!options.hasLocalLockedNotes) {
+		noteLockKeySource = s2;
+	} else {
+		// checkNoteLockKeyConflict() stops the sync before this point, so this only guards against a future caller skipping it.
+		throw new Error('Cannot merge a note lock key from a different lineage while local notes depend on the local key');
+	}
+	output.noteLockKey = noteLockKeySource.noteLockKey;
 
 	// We use >= so that the version from s1 (local) is preferred to the version in s2 (remote).
 	// For example, if s2 has appMinVersion 0.00 and s1 has appMinVersion 0.0.0, we choose the
@@ -281,6 +432,7 @@ export class SyncInfo {
 	private e2ee_: SyncInfoValueBoolean;
 	private activeMasterKeyId_: SyncInfoValueString;
 	private masterKeys_: MasterKeyEntity[] = [];
+	private noteLockKey_: NoteLockKeyEntity = null;
 	private ppk_: SyncInfoValuePublicPrivateKeyPair;
 	private appMinVersion_: string = appMinVersion_;
 	private revisionServiceEnabled_: SyncInfoValueBoolean;
@@ -296,13 +448,13 @@ export class SyncInfo {
 		if (serialized) this.load(serialized);
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public toObject(): any {
+	public toObject() {
 		return {
 			version: this.version,
 			e2ee: this.e2ee_,
 			activeMasterKeyId: this.activeMasterKeyId_,
 			masterKeys: this.masterKeys,
+			noteLockKey: this.noteLockKey,
 			ppk: this.ppk_,
 			appMinVersion: this.appMinVersion,
 			revisionServiceEnabled: this.revisionServiceEnabled_,
@@ -322,6 +474,11 @@ export class SyncInfo {
 			});
 		}
 
+		if (filtered.noteLockKey) {
+			delete filtered.noteLockKey.content;
+			delete filtered.noteLockKey.checksum;
+		}
+
 		// Truncate the private key and public key
 		if (filtered.ppk.value) {
 			filtered.ppk.value.privateKey.ciphertext = `${filtered.ppk.value.privateKey.ciphertext.substr(0, 20)}...${filtered.ppk.value.privateKey.ciphertext.substr(-20)}`;
@@ -336,7 +493,7 @@ export class SyncInfo {
 
 	public load(serialized: string) {
 		// We probably should add validation after parsing at some point, but for now we are going to keep it simple
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Parsed JSON shape varies by sync target version (v0/v1/v2/v3 migrations); fields are validated per-field below via 'in' checks
 		let s: any = {};
 		try {
 			s = JSON.parse(serialized);
@@ -347,6 +504,7 @@ export class SyncInfo {
 		this.e2ee_ = 'e2ee' in s ? s.e2ee : { value: false, updatedTime: 0 };
 		this.activeMasterKeyId_ = 'activeMasterKeyId' in s ? s.activeMasterKeyId : { value: '', updatedTime: 0 };
 		this.masterKeys_ = 'masterKeys' in s ? s.masterKeys : [];
+		this.noteLockKey_ = 'noteLockKey' in s ? s.noteLockKey : null;
 		this.ppk_ = 'ppk' in s ? s.ppk : { value: null, updatedTime: 0 };
 		this.appMinVersion_ = s.appMinVersion ? s.appMinVersion : '0.0.0';
 		this.revisionServiceEnabled_ = 'revisionServiceEnabled' in s ? s.revisionServiceEnabled : { value: true, updatedTime: 0 };
@@ -362,11 +520,9 @@ export class SyncInfo {
 	}
 
 	public setWithTimestamp(fromSyncInfo: SyncInfo, propName: string) {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		if (!(propName in (this as any))) throw new Error(`Invalid prop name: ${propName}`);
+		if (!(propName in (this as unknown as Record<string, unknown>))) throw new Error(`Invalid prop name: ${propName}`);
 
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		(this as any)[propName] = (fromSyncInfo as any)[propName];
+		(this as unknown as Record<string, unknown>)[propName] = (fromSyncInfo as unknown as Record<string, unknown>)[propName];
 		this.setKeyTimestamp(propName, fromSyncInfo.keyTimestamp(propName));
 	}
 
@@ -448,18 +604,47 @@ export class SyncInfo {
 		this.masterKeys_ = v;
 	}
 
+	public get noteLockKey(): NoteLockKeyEntity {
+		return this.noteLockKey_;
+	}
+
+	public set noteLockKey(v: NoteLockKeyEntity) {
+		if (JSON.stringify(v) === JSON.stringify(this.noteLockKey_)) return;
+
+		this.noteLockKey_ = v;
+	}
+
+	private keyUsesSnakeCaseTimestamp(name: string) {
+		// noteLockKey uses snake_case for updated_time
+		return name === 'noteLockKey';
+	}
+
+	public valueAndTimestamp(name: keyof SyncInfo) {
+		const timestamp = this.keyTimestamp(name);
+		return { value: this[name], updatedTime: timestamp };
+	}
+
 	public keyTimestamp(name: string): number {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		if (!(`${name}_` in (this as any))) throw new Error(`Invalid name: ${name}`);
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		return (this as any)[`${name}_`].updatedTime;
+		type ValueType = { updated_time?: number; updatedTime?: number };
+		const self = this as unknown as Record<string, ValueType>;
+		if (!(`${name}_` in self)) throw new Error(`Invalid name: ${name}`);
+
+		if (this.keyUsesSnakeCaseTimestamp(name)) {
+			return self[`${name}_`]?.updated_time;
+		} else {
+			return self[`${name}_`]?.updatedTime;
+		}
 	}
 
 	public setKeyTimestamp(name: string, timestamp: number) {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		if (!(`${name}_` in (this as any))) throw new Error(`Invalid name: ${name}`);
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		(this as any)[`${name}_`].updatedTime = timestamp;
+		const self = this as unknown as Record<string, { updatedTime?: number; updated_time?: number }>;
+		if (!(`${name}_` in self)) throw new Error(`Invalid name: ${name}`);
+
+		if (this.keyUsesSnakeCaseTimestamp(name)) {
+			self[`${name}_`].updated_time = timestamp;
+		} else {
+			self[`${name}_`].updatedTime = timestamp;
+		}
 	}
 }
 
@@ -516,6 +701,7 @@ export function setMasterKeyEnabled(mkId: string, enabled = true) {
 export const setMasterKeyHasBeenUsed = (s: SyncInfo, mkId: string) => {
 	const idx = s.masterKeys.findIndex(mk => mk.id === mkId);
 	if (idx < 0) throw new Error(`No such master key: ${mkId}`);
+	if (s.masterKeys[idx].hasBeenUsed) return s;
 
 	s.masterKeys[idx] = {
 		...s.masterKeys[idx],
@@ -523,8 +709,7 @@ export const setMasterKeyHasBeenUsed = (s: SyncInfo, mkId: string) => {
 		updated_time: Date.now(),
 	};
 
-	saveLocalSyncInfo(s);
-
+	// Saved by the caller with the rest of the merge, so the sync never persists a candidate its checks may still reject.
 	return s;
 };
 
@@ -551,6 +736,97 @@ export function masterKeyById(id: string) {
 	return localSyncInfo().masterKeys.find(mk => mk.id === id);
 }
 
+const noteLockKeyConflictSettingKey = 'noteLock.conflictNoteLockKey';
+
+export const noteLockKeyConflict = (): NoteLockKeyConflict | null => {
+	const conflict = Setting.value(noteLockKeyConflictSettingKey) as Partial<NoteLockKeyConflict>;
+	return conflict.noteLockKey ? conflict as NoteLockKeyConflict : null;
+};
+
+export const noteLockKeyConflictFromState = (state: State) => {
+	return isNoteLockEnabled() && !!(state.settings[noteLockKeyConflictSettingKey] as Partial<NoteLockKeyConflict>)?.noteLockKey;
+};
+
+// Replaces the local key and lineage with the sync target's, so callers migrate first or warn: notes still locked
+// with the local key become unreadable. A pending reset belonged to the dropped lineage, so it is cleared too.
+export const adoptNoteLockKeyConflict = () => {
+	const conflict = noteLockKeyConflict();
+	if (!conflict) throw new Error('No note lock key conflict to adopt');
+	const syncInfo = localSyncInfo();
+	syncInfo.noteLockKey = conflict.noteLockKey;
+	saveLocalSyncInfo(syncInfo);
+	Setting.setValue(noteLockKeyConflictSettingKey, {});
+	Setting.setValue('noteLock.parkedKeyUsed', false);
+	Setting.setValue('noteLock.passwordReset', false);
+	Setting.setValue('noteLock.keyIdToReset', '');
+};
+
+// Different lineages with local notes depending on the local key stop the sync: the remote key is parked for the
+// migration and keeps rejecting syncs until resolved. A stale reset (another device reset first) counts as a different lineage.
+// A parked key is checked again against the current target, for example after switching to another sync target, unless a
+// migration is running or has already moved notes to it (parkedKeyInUse), since those notes need it.
+export const checkNoteLockKeyConflict = (local: SyncInfo, remote: SyncInfo, hasLocalLockedNotes: boolean, staleReset: boolean, parkedKeyInUse = false) => {
+	const parked = noteLockKeyConflict();
+	if (!parked || !parkedKeyInUse) {
+		const keysDiffer = !!local.noteLockKey && !!remote.noteLockKey && local.noteLockKey.id !== remote.noteLockKey.id;
+		// The scenarios where a conflict occurs are when a different device has set up note lock for the first time (noteLockKey
+		// and syncMigrationId both differ) and when both remote and local have reset the password at the point of syncing (which
+		// makes staleReset true). staleReset is false both when a local password reset should propagate and when only a remote
+		// password reset was made (which silently accepts the remote key), and syncMigrationId is what tells a password reset
+		// apart from a key created for the first time.
+		if (!keysDiffer || (local.noteLockKey.syncMigrationId === remote.noteLockKey.syncMigrationId && !staleReset) || !hasLocalLockedNotes) {
+			if (parked) {
+				Setting.setValue(noteLockKeyConflictSettingKey, {});
+				Setting.setValue('noteLock.parkedKeyUsed', false);
+			}
+			return;
+		}
+		const conflict: NoteLockKeyConflict = { noteLockKey: remote.noteLockKey };
+		if (!parked || parked.noteLockKey.syncMigrationId !== conflict.noteLockKey.syncMigrationId || parked.noteLockKey.id !== conflict.noteLockKey.id || parked.noteLockKey.updated_time !== conflict.noteLockKey.updated_time) {
+			Setting.setValue(noteLockKeyConflictSettingKey, conflict);
+		}
+	}
+	throw new JoplinError(isNoteLockEnabled()
+		? _('Synchronisation was stopped because the sync target uses a different note lock key to the one on your device. Your locked notes must be migrated to the synced key before synchronisation can continue.')
+		: _('Synchronisation was stopped because a note lock key migration is required. Enable the note lock feature to migrate your locked notes.'), ErrorCode.NoteLockKeyConflict);
+};
+
+const sameNoteLockKey = (a: SyncInfo, b: SyncInfo) => {
+	return a.noteLockKey?.id === b.noteLockKey?.id && a.noteLockKey?.updated_time === b.noteLockKey?.updated_time && a.noteLockKey?.syncMigrationId === b.noteLockKey?.syncMigrationId;
+};
+
+// A reset, password change or migration that lands while a sync is in flight would be clobbered by the sync's
+// local save, so the sync stops instead and the next one starts from the new state.
+export const checkNoteLockKeyUnchanged = (snapshot: SyncInfo) => {
+	if (sameNoteLockKey(localSyncInfo(), snapshot)) return;
+	throw new Error(_('Synchronisation was stopped because the note lock key changed on this device during the sync. Please synchronise again.'));
+};
+
+export const checkRemoteNoteLockKeyUnchanged = (fetched: SyncInfo, latest: SyncInfo) => {
+	if (sameNoteLockKey(fetched, latest)) return;
+	throw new Error(_('Synchronisation was stopped because the note lock key on the sync target changed during the sync. Please synchronise again.'));
+};
+
+// Sync migration ids predate the release of the note lock feature, so a key without one comes from a
+// development build and cannot take part in the reset and migration handling. With no local key, or the same
+// key on both sides (a newer timestamp on one side does not matter), there is nothing to reset or migrate, so a new
+// profile can still download from the target.
+export const checkNoteLockKeyMigrationId = (local: SyncInfo, remote: SyncInfo) => {
+	if (!local.noteLockKey || (local.noteLockKey.id === remote.noteLockKey?.id && local.noteLockKey.syncMigrationId === remote.noteLockKey?.syncMigrationId)) return;
+	if (!local.noteLockKey.syncMigrationId) throw new Error(_('Synchronisation was stopped because the note lock key on this device has no sync migration ID. Please reset the note lock password.'));
+	if (remote.noteLockKey && !remote.noteLockKey.syncMigrationId) throw new Error(_('Synchronisation was stopped because the note lock key on the sync target has no sync migration ID.'));
+};
+
 export const checkIfCanSync = (s: SyncInfo, appVersion: string) => {
-	if (compareVersions(appVersion, s.appMinVersion) < 0) throw new JoplinError(_('In order to synchronise, please upgrade your application to version %s+', s.appMinVersion), ErrorCode.MustUpgradeApp);
+	const isForwardCompatible = () => {
+		// Forward compatibility: This version of Joplin supports the Joplin 3.7 sync target format
+		if (s.appMinVersion !== forwardCompatibleAppMinVersion) return false;
+		// Older Joplin versions don't support sync targets with locked notes
+		if (s.noteLockKey !== null) return false;
+		return true;
+	};
+
+	if (compareVersions(appVersion, s.appMinVersion) < 0 && !isForwardCompatible()) {
+		throw new JoplinError(_('In order to synchronise, please upgrade your application to version %s+', s.appMinVersion), ErrorCode.MustUpgradeApp, s.appMinVersion);
+	}
 };

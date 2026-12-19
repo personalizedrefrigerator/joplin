@@ -1,13 +1,13 @@
 import { BaseItemEntity, defaultFolderIcon, FolderEntity, FolderIcon, NoteEntity, ResourceEntity } from '../services/database/types';
 import BaseModel, { DeleteOptions, ModelType } from '../BaseModel';
-import { FolderLoadOptions } from './utils/types';
+import { FolderLoadOptions, SaveOptions } from './utils/types';
 import time from '../time';
 import { _ } from '../locale';
 import Note from './Note';
 import Database from '../database';
 import BaseItem from './BaseItem';
 import Resource from './Resource';
-import { isRootSharedFolder, StateShare } from '../services/share/reducer';
+import { isRootSharedFolder, ShareType, StateShare } from '../services/share/reducer';
 import Logger from '@joplin/utils/Logger';
 import syncDebugLog from '../services/synchronizer/syncDebugLog';
 import ResourceService from '../services/ResourceService';
@@ -21,7 +21,8 @@ import { getCollator } from './utils/getCollator';
 import Setting from './Setting';
 import { itemIsReadOnlySync, ItemSlice } from './utils/readOnly';
 import ItemChange from './ItemChange';
-const { substrWithEllipsis } = require('../string-utils.js');
+import { substrWithEllipsis } from '../string-utils';
+import { getEncryptionEnabled } from '../services/synchronizer/syncInfoUtils';
 
 const logger = Logger.create('models/Folder');
 
@@ -32,6 +33,14 @@ export interface FolderEntityWithChildren extends FolderEntity {
 export interface SortFolderOptions {
 	includeDeleted?: boolean;
 }
+
+const activeSharesToPublishedFolderRootIds = (activeShares: StateShare[]) => {
+	const publishedFolderRootIds = activeShares
+		.filter(share => share.type === ShareType.PublishedFolder && !!share.folder_id)
+		.map(share => share.folder_id);
+
+	return publishedFolderRootIds;
+};
 
 export default class Folder extends BaseItem {
 	public static tableName() {
@@ -50,8 +59,7 @@ export default class Folder extends BaseItem {
 	}
 
 	public static fieldToLabel(field: string) {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const fieldsToLabels: any = {
+		const fieldsToLabels: Record<string, string> = {
 			title: _('title'),
 			last_note_user_updated_time: _('updated date'),
 		};
@@ -95,6 +103,20 @@ export default class Folder extends BaseItem {
 		return r ? r.total : 0;
 	}
 
+	// Returns a map of folder id → number of indexable notes (excluding trash
+	// and conflicts). Folders with zero notes are omitted from the map.
+	public static async noteCountsByFolderId() {
+		const rows = await this.db().selectAll<{ parent_id: string; total: number }>(
+			`SELECT parent_id, count(*) as total
+			 FROM notes
+			 WHERE is_conflict = 0 AND (deleted_time IS NULL OR deleted_time = 0)
+			 GROUP BY parent_id`,
+		);
+		const counts: Record<string, number> = {};
+		for (const r of rows) counts[r.parent_id] = r.total;
+		return counts;
+	}
+
 	public static markNotesAsConflict(parentId: string) {
 		const query = Database.updateQuery('notes', { is_conflict: 1 }, { parent_id: parentId });
 		return this.db().exec(query);
@@ -106,8 +128,7 @@ export default class Folder extends BaseItem {
 	}
 
 	public static async deleteAllByShareId(shareId: string, deleteOptions: DeleteOptions = null) {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const tableNameToClasses: Record<string, any> = {
+		const tableNameToClasses: Record<string, typeof BaseItem> = {
 			'folders': Folder,
 			'notes': Note,
 			'resources': Resource,
@@ -316,9 +337,10 @@ export default class Folder extends BaseItem {
 			return null;
 		};
 
-		const applyChildTimeToParent = (folderId: string) => {
+		const applyChildTimeToParent = (folderId: string, visitedIds: string[]) => {
 			const parent = findFolderParent(folderId);
 			if (!parent) return;
+			if (visitedIds.includes(folderId)) return;
 
 			if (folderIdToTime[parent.id] && folderIdToTime[parent.id] >= folderIdToTime[folderId]) {
 				// Don't change so that parent has the same time as the last updated child
@@ -326,12 +348,12 @@ export default class Folder extends BaseItem {
 				folderIdToTime[parent.id] = folderIdToTime[folderId];
 			}
 
-			applyChildTimeToParent(parent.id);
+			applyChildTimeToParent(parent.id, [...visitedIds, folderId]);
 		};
 
 		for (const folderId in folderIdToTime) {
 			if (!folderIdToTime.hasOwnProperty(folderId)) continue;
-			applyChildTimeToParent(folderId);
+			applyChildTimeToParent(folderId, []);
 		}
 
 		const mod = dir === 'DESC' ? +1 : -1;
@@ -349,8 +371,7 @@ export default class Folder extends BaseItem {
 		return output;
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public static handleTitleNaturalSorting(items: FolderEntity[], options: any) {
+	public static handleTitleNaturalSorting(items: FolderEntity[], options: { order?: { by: string; dir: string }[] }) {
 		if (options.order?.length > 0 && options.order[0].by === 'title') {
 			const collator = getCollator();
 			items.sort((a, b) => ((options.order[0].dir === 'ASC') ? 1 : -1) * collator.compare(a.title, b.title));
@@ -415,18 +436,22 @@ export default class Folder extends BaseItem {
 		}
 	}
 
-	public static async allChildrenFolders(folderId: string, fields: string[] = ['id', 'parent_id', 'share_id']): Promise<FolderEntity[]> {
-		const fieldsString = this.db().escapeFields(fields);
+	public static async allChildrenFolders(
+		folderId: string,
+		{ fields = ['id', 'parent_id', 'share_id', 'encryption_applied'], decryptedOnly = false }: { fields?: string[]; decryptedOnly?: boolean } = {},
+	): Promise<FolderEntity[]> {
+		const fieldsString = this.db().escapeFieldsToString(fields);
 		const sql = `
 			WITH RECURSIVE
 				folders_cte(${fieldsString}) AS (
 					SELECT ${fieldsString}
 						FROM folders
-						WHERE parent_id = ?
+						WHERE parent_id = ? ${decryptedOnly ? 'AND folders.encryption_applied = 0' : ''}
 					UNION ALL
-						SELECT ${this.db().escapeFields(fields.map(f => `folders.${f}`))}
+						SELECT ${this.db().escapeFieldsToString(fields.map(f => `folders.${f}`))}
 							FROM folders
 							INNER JOIN folders_cte AS folders_cte ON (folders.parent_id = folders_cte.id)
+							${decryptedOnly ? 'WHERE folders.encryption_applied = 0' : ''}
 				)
 				SELECT ${fieldsString} FROM folders_cte;
 		`;
@@ -435,11 +460,11 @@ export default class Folder extends BaseItem {
 	}
 
 	public static async rootSharedFolders(activeShares: StateShare[]): Promise<FolderEntity[]> {
-		return this.removeDuplicateRootFolders(await this.db().selectAll('SELECT id, share_id FROM folders WHERE parent_id = \'\' AND share_id != \'\''), activeShares);
+		return this.removeDuplicateRootFolders(await this.db().selectAll('SELECT id, share_id, encryption_applied FROM folders WHERE parent_id = \'\' AND share_id != \'\''), activeShares);
 	}
 
 	public static async rootShareFoldersByKeyId(keyId: string): Promise<FolderEntity[]> {
-		return this.db().selectAll('SELECT id, share_id FROM folders WHERE master_key_id = ?', [keyId]);
+		return this.db().selectAll('SELECT id, share_id, encryption_applied FROM folders WHERE master_key_id = ?', [keyId]);
 	}
 
 	// We need this function for this situation:
@@ -511,22 +536,29 @@ export default class Folder extends BaseItem {
 		};
 
 		for (const rootFolder of rootFolders) {
-			const children = await this.allChildrenFolders(rootFolder.id);
+			const allChildren = await this.allChildrenFolders(rootFolder.id);
 
-			report.shareUpdateCount += children.length;
+			// Hold off on updating children until the item has decrypted.
+			// We can't be certain of the root's share_id until decryption has completed.
+			if (!rootFolder.encryption_applied) {
+				// Similarly, all parents of an item must be decrypted for the share_id to be safe to update
+				// (since decryption authenticates parent_id):
+				const decryptedChildren = await this.allChildrenFolders(rootFolder.id, { decryptedOnly: true });
+				report.shareUpdateCount += decryptedChildren.length;
 
-			for (const child of children) {
-				if (child.share_id !== rootFolder.share_id) {
-					await this.save({
-						id: child.id,
-						share_id: rootFolder.share_id,
-						updated_time: Date.now(),
-					}, { autoTimestamp: false });
+				for (const child of decryptedChildren) {
+					if (child.share_id !== rootFolder.share_id) {
+						await this.save({
+							id: child.id,
+							share_id: rootFolder.share_id,
+							updated_time: Date.now(),
+						}, { autoTimestamp: false });
+					}
 				}
 			}
 
 			sharedFolderIds.push(rootFolder.id);
-			sharedFolderIds = sharedFolderIds.concat(children.map(c => c.id));
+			sharedFolderIds = sharedFolderIds.concat(allChildren.map(c => c.id));
 		}
 
 		// Now that we've set the share ID on all the sub-folders of the shared
@@ -561,13 +593,20 @@ export default class Folder extends BaseItem {
 	}
 
 	public static async updateNoteShareIds() {
-		// Find all the notes where the share_id is not the same as the
-		// parent share_id because we only need to update those.
+		// Find notes whose share_id differs from the desired value. Conflict
+		// notes must remain outside the share so they can sync only between the
+		// current user's devices.
 		const rows = await this.db().selectAll(`
-			SELECT notes.id, folders.share_id, notes.parent_id
+			SELECT
+				notes.id,
+				CASE WHEN notes.is_conflict = 1 THEN '' ELSE folders.share_id END AS share_id,
+				notes.parent_id
 			FROM notes
 			LEFT JOIN folders ON notes.parent_id = folders.id
-			WHERE notes.share_id != folders.share_id
+			WHERE notes.share_id != CASE WHEN notes.is_conflict = 1 THEN '' ELSE folders.share_id END
+				-- Don't trust share_id until items have decrypted
+				AND (notes.is_conflict = 1 OR folders.encryption_applied = 0)
+				AND notes.encryption_applied = 0
 		`);
 
 		logger.debug('updateNoteShareIds: notes to update:', rows.length);
@@ -642,7 +681,7 @@ export default class Folder extends BaseItem {
 				WHERE (
 					n.share_id != r.share_id
 					OR n.is_shared != r.is_shared
-				) AND nr.is_associated = 1
+				) AND nr.is_associated = 1 AND n.encryption_applied = 0
 			`)) as Row[];
 
 			if (!rows.length) return;
@@ -771,20 +810,104 @@ export default class Folder extends BaseItem {
 		await this.updateFolderShareIds(activeShares);
 		await this.updateNoteShareIds();
 		await this.updateResourceShareIds(resourceService);
+
+		// Don't update note publication status here: Doing so can cause conflicts if updateAllShareIds
+		// is called just before sync
+		await this.updateFolderPublishStatus_(activeShares);
+	}
+
+	private static async updateFolderPublishStatus_(activeShares: StateShare[]) {
+		const remotePublishedRootIds = activeSharesToPublishedFolderRootIds(activeShares);
+		if (!remotePublishedRootIds.length) return;
+
+		// Only update is_shared based on server state when E2EE is disabled:
+		// - Why this is present: If Joplin crashes just after creating a share for the published item on the server,
+		//   the item will be published, but won't be marked as such in the UI.
+		// - Why this isn't always enabled if E2EE is enabled:
+		//   - Since items with is_shared=0 are protected by E2EE, even if a server-side share exists, items are not
+		//     accessible.
+		//   - Updating is_shared for toplevel items based on server state is unsafe when E2EE is enabled, since the
+		//     list of active shares is provided by the server and *must* be treated as untrusted.
+		if (!getEncryptionEnabled()) {
+			for (const folder of await this.loadItemsByIds(remotePublishedRootIds)) {
+				await this.updateShareStatus(folder, true);
+			}
+		}
+
+		let updatedFolders = true;
+		let updatedFolderCount = 0;
+
+		// maxIterations needs to be large to handle folder nesting:
+		const maxIterations = 15;
+		let iterations = 0;
+
+		for (iterations = 0; iterations < maxIterations && updatedFolders; iterations++) {
+			updatedFolders = false;
+
+			// Process in batches to limit the number of duplicate updates if another client is also
+			// setting is_shared=1 for these items (and a sync is ongoing).
+			const limit = 100;
+			const allUnpublishedFoldersInPublishedFolders = await this.modelSelectAll(`
+				SELECT child.id, child.parent_id, child.is_shared FROM folders AS child
+					JOIN folders AS parent ON parent.id = child.parent_id
+					WHERE child.is_shared = 0 AND parent.is_shared = 1
+						AND child.deleted_time = 0
+						AND parent.encryption_applied = 0
+						AND child.encryption_applied = 0
+					LIMIT ${limit}
+			`);
+
+			for (const folder of allUnpublishedFoldersInPublishedFolders) {
+				await this.updateShareStatus({ ...folder, type_: BaseModel.TYPE_FOLDER }, true);
+				updatedFolders = true;
+				updatedFolderCount ++;
+			}
+		}
+
+		if (iterations === maxIterations) {
+			logger.warn('Stopped updating published folders early, after', updatedFolderCount, 'folders');
+		}
+	}
+
+	public static async updateNoLongerPublishedFolders(activeShares: StateShare[]) {
+		const remotePublishedRootIds = new Set(activeSharesToPublishedFolderRootIds(activeShares));
+		let unsharedFolders = true;
+		while (unsharedFolders) {
+			unsharedFolders = false;
+			const fields = ['id', 'parent_id', 'is_shared', 'share_id'];
+			const fieldsString = fields.join(', ');
+			// For now, don't adjust is_shared for folders in the trash -- older Joplin versions will
+			// immediately re-publish those folders on sync
+			const allLocalToplevelPublishedFolders = await this.modelSelectAll(`
+				SELECT ${fields.map(f => `child.${f}`).join(', ')} FROM folders AS child
+					JOIN folders AS parent ON parent.id = child.parent_id
+					WHERE child.is_shared = 1 AND parent.is_shared = 0
+				UNION ALL -- Toplevel folders
+					SELECT ${fieldsString} FROM folders
+					WHERE is_shared = 1 AND parent_id = ''
+			`);
+			for (const folder of allLocalToplevelPublishedFolders) {
+				if (remotePublishedRootIds.has(folder.id)) continue;
+				// For now, exclude published folders within a share -- as of Sept 2026, share participants
+				// can't accurately know whether a folder in the share is directly published:
+				if (folder.share_id) continue;
+
+				await this.updateShareStatus({ ...folder, type_: BaseModel.TYPE_FOLDER }, false);
+				unsharedFolders = true;
+			}
+		}
 	}
 
 	// Clear the "share_id" property for the items that are associated with a
 	// share that no longer exists.
 	public static async updateNoLongerSharedItems(activeShareIds: string[]) {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const tableNameToClasses: Record<string, any> = {
+		const tableNameToClasses: Record<string, typeof BaseItem> = {
 			'folders': Folder,
 			'notes': Note,
 			'resources': Resource,
 		};
 
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const report: any = {};
+		const report: Record<string, number> = {};
 
 		for (const tableName of ['folders', 'notes', 'resources']) {
 			const ItemClass = tableNameToClasses[tableName];
@@ -826,8 +949,7 @@ export default class Folder extends BaseItem {
 		logger.debug('updateNoLongerSharedItems:', report);
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public static async allAsTree(folders: FolderEntity[] = null, options: any = null) {
+	public static async allAsTree(folders: FolderEntity[] = null, options: FolderLoadOptions & { includeNotes?: boolean; toplevelId?: string } = null) {
 		interface FolderWithNotes extends FolderEntity {
 			notes?: NoteEntity[];
 		}
@@ -906,8 +1028,7 @@ export default class Folder extends BaseItem {
 	}
 
 	public static buildTree(folders: FolderEntity[]): FolderEntityWithChildren[] {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const idToFolders: Record<string, any> = {};
+		const idToFolders: Record<string, FolderEntityWithChildren> = {};
 		for (let i = 0; i < folders.length; i++) {
 			idToFolders[folders[i].id] = { ...folders[i] };
 			idToFolders[folders[i].id].children = [];
@@ -1032,8 +1153,7 @@ export default class Folder extends BaseItem {
 	// manually creating a folder. They shouldn't be done for example when the folders
 	// are being synced to avoid any strange side-effects. Technically it's possible to
 	// have folders and notes with duplicate titles (or no title), or with reserved words.
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public static async save(o: FolderEntity, options: any = null) {
+	public static async save(o: FolderEntity, options: SaveOptions & { duplicateCheck?: boolean; reservedTitleCheck?: boolean; stripLeftSlashes?: boolean } = null) {
 		if (!options) options = {};
 
 		if (options.userSideValidation === true) {

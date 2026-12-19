@@ -17,15 +17,17 @@ import onUnshareNoteClick from '@joplin/lib/components/shared/ShareNoteDialog/on
 import useShareStatusMessage from '@joplin/lib/components/shared/ShareNoteDialog/useShareStatusMessage';
 import useEncryptionWarningMessage from '@joplin/lib/components/shared/ShareNoteDialog/useEncryptionWarningMessage';
 import { SharingStatus } from '@joplin/lib/components/shared/ShareNoteDialog/types';
-const { clipboard } = require('electron');
+import useIsPublished from '@joplin/lib/components/shared/ShareNoteDialog/useIsPublished';
+import { clipboard } from 'electron';
+import isPublishBlockedByE2ee from '@joplin/lib/components/shared/ShareNoteDialog/isPublishBlockedByE2ee';
 
 interface Props {
 	themeId: number;
 	noteIds: string[];
-	// eslint-disable-next-line @typescript-eslint/ban-types -- Old code before rule was applied
-	onClose: Function;
+	onClose: ()=> void;
 	shares: StateShare[];
 	syncTargetId: number;
+	publishBlockedByE2ee: boolean;
 }
 
 export function ShareNoteDialog(props: Props) {
@@ -35,6 +37,10 @@ export function ShareNoteDialog(props: Props) {
 
 	const syncTargetInfo = useMemo(() => SyncTargetRegistry.infoById(props.syncTargetId), [props.syncTargetId]);
 	const noteCount = notes.length;
+	const unpublishedNoteCount = notes.filter(note => !note.is_shared).length;
+	const showShareButton = !props.publishBlockedByE2ee || (noteCount > 0 && !unpublishedNoteCount);
+	// Reloaded when these change, so that the dialog knows which notes publishing would still change
+	const shareIds = props.shares.map(share => share.id).join(',');
 
 	useEffect(() => {
 		void ShareService.instance().refreshShares();
@@ -50,7 +56,7 @@ export function ShareNoteDialog(props: Props) {
 		}
 
 		void fetchNotes();
-	}, [props.noteIds]);
+	}, [props.noteIds, shareIds, sharesState]);
 
 	const buttonRow_click = () => {
 		props.onClose();
@@ -67,22 +73,10 @@ export function ShareNoteDialog(props: Props) {
 		recursiveShare,
 	});
 
-	const renderNote = (note: NoteEntity) => {
-		const unshareButton = !props.shares.find(s => s.note_id === note.id) ? null : (
-			<Button tooltip={_('Unpublish note')} iconName="fas fa-share-alt" onClick={() => onUnshareNoteClick({ noteId: note.id })}/>
-		);
-
-		return (
-			<div key={note.id} className='shared-note-list-item'>
-				<span className='title'>{note.title}</span>{unshareButton}
-			</div>
-		);
-	};
-
 	const renderNoteList = (notes: NoteEntity[]) => {
 		const noteComps = [];
 		for (const note of notes) {
-			noteComps.push(renderNote(note));
+			noteComps.push(<NoteItem key={note.id} note={note} shares={props.shares}/>);
 		}
 		return <div className="notes">{noteComps}</div>;
 	};
@@ -91,7 +85,7 @@ export function ShareNoteDialog(props: Props) {
 	const encryptionWarning = useEncryptionWarningMessage();
 
 	function renderEncryptionWarningMessage() {
-		if (!encryptionWarning) return null;
+		if (!encryptionWarning || !unpublishedNoteCount) return null;
 		return <div className="message">{encryptionWarning}<hr/></div>;
 	}
 
@@ -115,11 +109,11 @@ export function ShareNoteDialog(props: Props) {
 				<DialogTitle title={_('Publish Notes')}/>
 				{renderNoteList(notes)}
 				{renderRecursiveShareCheckbox()}
-				<button
+				{showShareButton && <button
 					disabled={[SharingStatus.Creating, SharingStatus.Synchronizing].indexOf(sharesState) >= 0}
 					className="share"
 					onClick={shareLinkButton_click}
-				>{_n('Copy Shareable Link', 'Copy Shareable Links', noteCount)}</button>
+				>{_n('Copy Shareable Link', 'Copy Shareable Links', noteCount)}</button>}
 				<div className="message">{statusMessage}</div>
 				{renderEncryptionWarningMessage()}
 				<DialogButtonRow
@@ -137,10 +131,30 @@ export function ShareNoteDialog(props: Props) {
 	);
 }
 
+interface NoteItemProps {
+	note: NoteEntity;
+	shares: StateShare[];
+}
+
+const NoteItem: React.FC<NoteItemProps> = ({ note, shares }) => {
+	const published = useIsPublished(note, shares);
+
+	const unshareButton = published && (
+		<Button tooltip={_('Unpublish note')} iconName='fas fa-unlink' onClick={() => onUnshareNoteClick({ noteId: note.id })}/>
+	);
+
+	return (
+		<div className='shared-note-list-item'>
+			<span className='title'>{note.title}</span>{unshareButton}
+		</div>
+	);
+};
+
 const mapStateToProps = (state: AppState) => {
 	return {
 		shares: state.shareService.shares.filter(s => !!s.note_id),
 		syncTargetId: state.settings['sync.target'],
+		publishBlockedByE2ee: isPublishBlockedByE2ee(state),
 	};
 };
 

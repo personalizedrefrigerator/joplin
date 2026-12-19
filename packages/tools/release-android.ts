@@ -2,9 +2,9 @@ import { execCommand } from '@joplin/utils';
 import { copy, mkdirp, move, readFile, readFileSync, remove, stat, writeFile, writeFileSync } from 'fs-extra';
 import { execCommandVerbose, execCommandWithPipes, githubRelease, githubOauthToken, fileExists, gitPullTry, completeReleaseWithChangelog } from './tool-utils';
 import { homedir } from 'os';
-const path = require('path');
-const fetch = require('node-fetch');
-const uriTemplate = require('uri-template');
+import * as path from 'path';
+import fetch from 'node-fetch';
+import * as uriTemplate from 'uri-template';
 
 const rootDir = path.dirname(path.dirname(__dirname));
 const rnDir = `${rootDir}/packages/app-mobile`;
@@ -102,6 +102,32 @@ function gradleVersionName(content: string) {
 	if (!matches || matches.length < 1) throw new Error('Cannot get gradle version name');
 	return matches[1];
 }
+
+// On macOS, the signing passwords can be stored in the login keychain instead of in plain text in
+// ~/.gradle/gradle.properties. Gradle reads ORG_GRADLE_PROJECT_<name> env variables as project
+// properties. If a keychain item doesn't exist, Gradle falls back to gradle.properties.
+const loadSigningPasswordsFromKeychain = async () => {
+	if (process.platform !== 'darwin') return;
+
+	const keychainItems = {
+		JOPLIN_RELEASE_STORE_PASSWORD: 'joplin-android-store-password',
+		JOPLIN_RELEASE_KEY_PASSWORD: 'joplin-android-key-password',
+	};
+
+	for (const [propertyName, serviceName] of Object.entries(keychainItems)) {
+		const envName = `ORG_GRADLE_PROJECT_${propertyName}`;
+		if (process.env[envName]) continue;
+
+		try {
+			process.env[envName] = await execCommand(['security', 'find-generic-password', '-s', serviceName, '-w'], { quiet: true });
+			console.info(`Loaded ${propertyName} from keychain item "${serviceName}"`);
+		} catch (error) {
+			// 44 = item not found
+			if (error.exitCode === 44) continue;
+			throw new Error(`Could not read keychain item "${serviceName}": ${error.message}`);
+		}
+	}
+};
 
 async function createRelease(projectName: string, releaseConfig: ReleaseConfig, tagName: string, version: string, publish: boolean): Promise<Release> {
 	const name = releaseConfig.name;
@@ -227,7 +253,7 @@ const uploadToGitHubRelease = async (projectName: string, tagName: string, isPre
 			headers: {
 				'Content-Type': 'application/vnd.android.package-archive',
 				'Authorization': `token ${oauthToken}`,
-				'Content-Length': binaryBody.length,
+				'Content-Length': String(binaryBody.length),
 			},
 		});
 
@@ -310,6 +336,8 @@ async function main() {
 	// await testPatch(releaseConfigs[1]);
 
 	await gitPullTry(false);
+
+	await loadSigningPasswordsFromKeychain();
 
 	const isPreRelease = !('type' in argv) || argv.type === 'prerelease';
 	const releaseNameOnly = argv['release-name'];

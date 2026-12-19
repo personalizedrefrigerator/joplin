@@ -1,4 +1,4 @@
-const Entities = require('html-entities').AllHtmlEntities;
+import { AllHtmlEntities as Entities } from 'html-entities';
 const htmlentities = new Entities().encode;
 const stringUtilsCommon = require('./string-utils-common.js');
 
@@ -278,7 +278,7 @@ export function camelCaseToDash(s: string) {
 	return output.join('');
 }
 
-export function formatCssSize(v: string) {
+export function formatCssSize(v: string | number) {
 	if (typeof v === 'string') {
 		if (v.includes('px') || v.includes('em') || v.includes('%')) return v;
 	}
@@ -307,4 +307,57 @@ export const stripBom = (text: string) => {
 	// Remove the UTF-16 BOM --- NodeJS seems to convert UTF-8 BOMs to UTF-16 BOMs
 	// when reading files.
 	return text.replace(/^\ufeff/u, '');
+};
+
+// *Roughly* splits the given `text` into words. This function does no parsing and
+// will not be correct in all cases.
+export const splitByMarkdownFormattingApproximate = (text: string) => {
+	const regexParts = [
+		// Headers
+		'^#+',
+		// Block quotes
+		'^>',
+		// Code blocks
+		'^```{1,4}\\w*',
+		// Lists
+		'^\\s{0,5}[-*] (?:\\[[xX ]\\])?',
+		'^\\s{0,5}\\d{1,4}\\. ',
+		// HTML
+		'<[^>]{0,128}>',
+		// Inline formatting
+		'\\*+',
+		'`+',
+		'\\$([^$]){0,128}\\$',
+		// Links
+		'\\[([^\\]]{0,128})\\]\\([^)]{0,128}\\)',
+		// Tables
+		'\\|([^|]{0,128})\\|',
+	];
+	const regex = new RegExp(regexParts.join('|'));
+	return text
+		.split('\n')
+		.flatMap(line => line
+			.split(regex)
+			.filter(entry => !!entry)
+			.map(entry => entry.trim()),
+		);
+};
+
+// For text from an untrusted source, for example a title that someone with access to the sync account can set, shown
+// inside a sentence. The text can't end its quotes, start a new line or reorder the text around it, so it can't pass
+// for text from Joplin.
+export const quoteUntrustedText = (text: string, maxLength = 50) => {
+	const cleaned = text
+		// Format characters include bidi overrides and zero-width characters
+		.replace(/\p{Cf}/gu, '')
+		.replace(/[\p{Cc}\p{Z}\s]+/gu, ' ')
+		.replace(/["\p{Pi}\p{Pf}ʺ˝״″‶❝❞〃〝-〟＂]/gu, '\'')
+		.trim()
+		// A leading combining mark would combine with the opening quote
+		.replace(/^\p{M}+/u, '');
+
+	// By code point, so that a surrogate pair isn't split
+	const characters = [...cleaned];
+	const shortened = characters.length > maxLength ? `${characters.slice(0, maxLength - 1).join('').trimEnd()}…` : cleaned;
+	return `"${shortened}"`;
 };

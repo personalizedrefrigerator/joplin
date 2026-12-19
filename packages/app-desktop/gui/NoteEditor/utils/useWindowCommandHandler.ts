@@ -1,10 +1,15 @@
-import { RefObject, Dispatch, SetStateAction, useEffect } from 'react';
+import { MutableRefObject, RefObject, Dispatch, SetStateAction, useEffect, useContext } from 'react';
+import { Dispatch as ReduxDispatch } from 'redux';
 import { WindowCommandDependencies, NoteBodyEditorRef, OnChangeEvent, ScrollOptionTypes } from './types';
 import editorCommandDeclarations, { enabledCondition } from '../editorCommandDeclarations';
 import CommandService, { CommandDeclaration, CommandRuntime, CommandContext, RegisteredRuntime } from '@joplin/lib/services/CommandService';
 import { formatMsToLocal } from '@joplin/utils/time';
 import { reg } from '@joplin/lib/registry';
 import getWindowCommandPriority from './getWindowCommandPriority';
+import { State } from '@joplin/lib/reducer';
+import { WindowIdContext } from '../../NewWindowOrIFrame';
+import PluginService from '@joplin/lib/services/plugins/PluginService';
+import WebviewController from '@joplin/lib/services/plugins/WebviewController';
 
 const commandsWithDependencies = [
 	require('../commands/showLocalSearch'),
@@ -20,24 +25,44 @@ type OnBodyChange = (event: OnChangeEvent)=> void;
 
 interface HookDependencies {
 	setShowLocalSearch: Dispatch<SetStateAction<boolean>>;
-	// eslint-disable-next-line @typescript-eslint/ban-types -- Old code before rule was applied
-	dispatch: Function;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	noteSearchBarRef: any;
+	dispatch: ReduxDispatch;
+	noteSearchBarRef: MutableRefObject<HTMLInputElement | null>;
 	editorRef: RefObject<NoteBodyEditorRef>;
 	titleInputRef: RefObject<HTMLInputElement>;
 	onBodyChange: OnBodyChange;
 	containerRef: RefObject<HTMLDivElement|null>;
+	// ID of the plugin editor view that is displayed instead of the built-in editor, if any
+	pluginEditorViewIdRef: RefObject<string|null>;
 }
+
+// When a plugin editor is displayed instead of the built-in editor, the commands that insert text
+// are forwarded to it, so that features such as "Link to note" also work with plugin editors
+const insertTextInPluginEditor = (viewId: string, text: string) => {
+	const controller = PluginService.instance().viewControllerByViewId(viewId) as WebviewController;
+	if (!controller?.emitInsertText({ text })) {
+		reg.logger().info('Plugin editor does not support inserting text:', viewId);
+	}
+};
 
 function editorCommandRuntime(
 	declaration: CommandDeclaration,
 	editorRef: RefObject<NoteBodyEditorRef>,
 	onBodyChange: OnBodyChange,
+	pluginEditorViewIdRef: RefObject<string|null>,
 ): CommandRuntime {
 	return {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		execute: async (_context: CommandContext, ...args: any[]) => {
+		execute: async (_context: CommandContext, ...args: unknown[]) => {
+			const pluginEditorViewId = pluginEditorViewIdRef.current;
+			if (pluginEditorViewId) {
+				if (declaration.name === 'insertText') {
+					insertTextInPluginEditor(pluginEditorViewId, args[0] as string);
+					return;
+				} else if (declaration.name === 'insertDateTime') {
+					insertTextInPluginEditor(pluginEditorViewId, formatMsToLocal(Date.now()));
+					return;
+				}
+			}
+
 			if (!editorRef.current) {
 				reg.logger().warn('Received command, but editor is gone', declaration.name);
 				return;
@@ -80,14 +105,17 @@ function editorCommandRuntime(
 }
 
 export default function useWindowCommandHandler(dependencies: HookDependencies) {
-	const { setShowLocalSearch, noteSearchBarRef, editorRef, titleInputRef, onBodyChange, containerRef } = dependencies;
+	const { setShowLocalSearch, noteSearchBarRef, editorRef, titleInputRef, onBodyChange, containerRef, pluginEditorViewIdRef } = dependencies;
+	const windowId = useContext(WindowIdContext);
 
 	useEffect(() => {
-		const getRuntimePriority = () => getWindowCommandPriority(containerRef);
+		const getRuntimePriority = (_state: State, targetWindowId: string|null) => {
+			return getWindowCommandPriority(containerRef, windowId === targetWindowId);
+		};
 
 		const deregisterCallbacks: RegisteredRuntime[] = [];
 		for (const declaration of editorCommandDeclarations) {
-			const runtime = editorCommandRuntime(declaration, editorRef, onBodyChange);
+			const runtime = editorCommandRuntime(declaration, editorRef, onBodyChange, pluginEditorViewIdRef);
 			deregisterCallbacks.push(CommandService.instance().registerRuntime(
 				declaration.name,
 				{ ...runtime, getPriority: getRuntimePriority },
@@ -117,5 +145,5 @@ export default function useWindowCommandHandler(dependencies: HookDependencies) 
 				runtime.deregister();
 			}
 		};
-	}, [editorRef, setShowLocalSearch, noteSearchBarRef, titleInputRef, onBodyChange, containerRef]);
+	}, [editorRef, windowId, setShowLocalSearch, noteSearchBarRef, titleInputRef, onBodyChange, containerRef, pluginEditorViewIdRef]);
 }

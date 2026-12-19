@@ -7,6 +7,7 @@ import { AppState } from '../../app.reducer';
 import libStateToWhenClauseContext, { WhenClauseContextOptions } from '@joplin/lib/services/commands/stateToWhenClauseContext';
 import layoutItemProp from '../../gui/ResizableLayout/utils/layoutItemProp';
 import { defaultWindowId, stateUtils } from '@joplin/lib/reducer';
+import isNoteLockEnabled from '@joplin/lib/services/noteLock/isNoteLockEnabled';
 
 export default function stateToWhenClauseContext(state: AppState, options: WhenClauseContextOptions = null) {
 	const windowId = options?.windowId ?? defaultWindowId;
@@ -28,6 +29,9 @@ export default function stateToWhenClauseContext(state: AppState, options: WhenC
 		sidebarVisible: isMainWindow && !!state.mainLayout && layoutItemProp(state.mainLayout, 'sideBar', 'visible'),
 		noteListHasNotes: !!windowState.notes.length,
 		isAltInstance,
+		activeNoteIsWhiteboard: !!windowState.activeNoteIsWhiteboard,
+		activeNoteIsConflict: !!windowState.activeNoteIsConflict,
+		noteLockEnabled: isNoteLockEnabled(),
 
 		// Deprecated
 		sideBarVisible: !!state.mainLayout && layoutItemProp(state.mainLayout, 'sideBar', 'visible'),

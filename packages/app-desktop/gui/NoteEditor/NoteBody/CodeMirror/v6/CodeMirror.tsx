@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { useState, useEffect, useRef, forwardRef, useCallback, useImperativeHandle, ForwardedRef, useContext } from 'react';
 
+import { RenderResultPluginAsset } from '@joplin/renderer/types';
 import { EditorCommand, MarkupToHtmlOptions, NoteBodyEditorProps, NoteBodyEditorRef, OnChangeEvent } from '../../../utils/types';
-import { getResourcesFromPasteEvent } from '../../../utils/resourceHandling';
+import { getResourceFromClipboardImage, getResourcesFromPasteEvent, plainTextLooksLikeAffinityImageData } from '../../../utils/resourceHandling';
 import { ScrollOptions, ScrollOptionTypes } from '../../../utils/types';
 import NoteTextViewer from '../../../../NoteTextViewer';
 import Editor from './Editor';
@@ -22,6 +23,8 @@ import useScrollHandler from '../utils/useScrollHandler';
 import Logger from '@joplin/utils/Logger';
 import useEditorCommands from './useEditorCommands';
 import CodeMirrorControl from '@joplin/editor/CodeMirror/CodeMirrorControl';
+import useConflictResolution from './utils/useConflictResolution';
+import { goToConflict } from '@joplin/editor/CodeMirror/extensions/conflictResolutionExtension';
 import useContextMenu from '../utils/useContextMenu';
 import useWebviewIpcMessage from '../utils/useWebviewIpcMessage';
 import Toolbar from '../Toolbar';
@@ -39,8 +42,7 @@ const logDebug = (message: string) => logger.debug(message);
 
 interface RenderedBody {
 	html: string;
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	pluginAssets: any[];
+	pluginAssets: RenderResultPluginAsset[];
 }
 
 function defaultRenderedBody(): RenderedBody {
@@ -78,7 +80,31 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 
 	usePluginServiceRegistration(ref);
 
+	const { conflictContent, conflictRemoteUpdatedTime, conflictInstallFailed, conflictLoadCount } = useConflictResolution({
+		noteId: props.noteId,
+		inView: props.conflictIsInView,
+		contentMarkupLanguage: props.contentMarkupLanguage,
+		editorRef,
+		reloadCount: props.conflictReloadCount ?? 0,
+	});
+
+	const conflictContentRef = useRef(conflictContent);
+	conflictContentRef.current = conflictContent;
+
+	const onConflictInstallFailed = props.onConflictInstallFailed;
+	useEffect(() => {
+		onConflictInstallFailed?.(conflictInstallFailed);
+	}, [conflictInstallFailed, onConflictInstallFailed]);
+
+	const onConflictMergeLoaded = props.onConflictMergeLoaded;
+	useEffect(() => {
+		onConflictMergeLoaded?.(conflictRemoteUpdatedTime);
+	}, [conflictRemoteUpdatedTime, onConflictMergeLoaded]);
+
 	const codeMirror_change = useCallback((newBody: string) => {
+		// A half-resolved merge must not be saved, so nothing is until Finish
+		if (conflictContentRef.current !== null) return;
+
 		if (newBody !== props.content) {
 			props_onChangeRef.current({ changeId: null, content: newBody });
 		}
@@ -106,7 +132,9 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 
 	const editorPasteText = useCallback(async () => {
 		if (editorRef.current) {
-			const modifiedMd = await Note.replaceResourceExternalToInternalLinks(clipboard.readText(), { useAbsolutePaths: true });
+			const pastedText = clipboard.readText();
+			const resourceMd = plainTextLooksLikeAffinityImageData(pastedText) ? await getResourceFromClipboardImage() : null;
+			const modifiedMd = resourceMd || await Note.replaceResourceExternalToInternalLinks(pastedText, { useAbsolutePaths: true });
 			editorRef.current.insertText(modifiedMd, UserEventSource.Paste);
 		}
 	}, []);
@@ -129,13 +157,19 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 
 		editorCopyText, editorCutText, editorPaste,
 		editorContent: props.content,
+		resolvingConflict: conflictContent !== null,
 		visiblePanes: props.visiblePanes,
 		contentMarkupLanguage: props.contentMarkupLanguage,
 	});
 
 	useImperativeHandle(ref, () => {
 		return {
-			content: () => props.content,
+			content: () => (conflictContentRef.current !== null && editorRef.current)
+				? editorRef.current.editor.state.doc.toString()
+				: props.content,
+			goToConflict: (direction: 'previous'|'next') => {
+				if (editorRef.current) goToConflict(editorRef.current.editor, direction);
+			},
 			resetScroll: () => {
 				resetScroll();
 			},
@@ -166,8 +200,7 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 
 				let commandOutput = null;
 				if (cmd.name in commands) {
-					// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-					commandOutput = (commands as any)[cmd.name](cmd.value);
+					commandOutput = (commands as unknown as Record<string, (value: unknown)=> unknown>)[cmd.name](cmd.value);
 				} else if (editorRef.current.supportsCommand(cmd.name)) {
 					commandOutput = editorRef.current.execCommand(cmd.name);
 				} else if (editorRef.current.supportsJoplinCommand(cmd.name)) {
@@ -267,8 +300,12 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 			lineCount = editorRef.current.editor.state.doc.lines;
 		}
 
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-		const options: any = {
+		const options: {
+			pluginAssets: RenderResultPluginAsset[];
+			downloadResources: string;
+			markupLineCount: number;
+			percent?: number;
+		} = {
 			pluginAssets: renderedBody.pluginAssets,
 			downloadResources: Setting.value('sync.resourceDownloadMode'),
 			markupLineCount: lineCount,
@@ -291,6 +328,14 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 	}, [renderedBody, webviewReady, getLineScrollPercent, setEditorPercentScroll]);
 
 	useRefocusOnVisiblePaneChange({ editorRef, webviewRef, visiblePanes: props.visiblePanes });
+
+	// Stop media playing in the viewer once it's hidden - https://github.com/laurent22/joplin/issues/15278
+	const viewerVisible = props.visiblePanes.includes('viewer');
+	useEffect(() => {
+		if (!viewerVisible) {
+			webviewRef.current?.stopMediaPlayback();
+		}
+	}, [viewerVisible]);
 
 	useEditorSearchHandler({
 		setLocalSearchResultCount: props.setLocalSearchResultCount,
@@ -342,12 +387,14 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 	initialCursorLocationRef.current = props.initialCursorLocation.markdown ?? 0;
 
 	useSyncEditorValue({
-		content: props.content,
+		// The editor holds the merge rather than the note body during a conflict
+		content: conflictContent ?? props.content,
 		visiblePanes: props.visiblePanes,
 		onMessage: props.onMessage,
 		editorRef,
 		noteId: props.noteId,
 		initialCursorLocationRef,
+		conflictLoadCount,
 	});
 
 	const settings = useEditorSettings({
@@ -356,6 +403,7 @@ const CodeMirror = (props: NoteBodyEditorProps, ref: ForwardedRef<NoteBodyEditor
 		disabled: props.disabled,
 		keyboardMode: props.keyboardMode,
 		tabMovesFocus: props.tabMovesFocus,
+		resolvingConflict: conflictContent !== null,
 	});
 
 	const renderEditor = () => {

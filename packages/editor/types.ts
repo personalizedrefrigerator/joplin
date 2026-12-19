@@ -21,6 +21,7 @@ export enum EditorCommandType {
 	ToggleNumberedList = 'textNumberedList',
 	ToggleBulletedList = 'textBulletedList',
 	ToggleCheckList = 'textCheckbox',
+	ToggleBlockQuote = 'textBlockQuote',
 
 	ToggleHeading = 'textHeading',
 	ToggleHeading1 = 'textHeading1',
@@ -188,6 +189,7 @@ export interface EditorTheme extends Theme {
 	marginLeft?: number;
 	marginRight?: number;
 	listTabSize?: string;
+	paddingBottom: number;
 }
 
 export interface EditorSettings {
@@ -218,6 +220,7 @@ export interface EditorSettings {
 	katexEnabled: boolean;
 	spellcheckEnabled: boolean;
 	inlineRenderingEnabled: boolean;
+	plainTextEnabled: boolean;
 	tableEditingEnabled: boolean;
 	imageRenderingEnabled: boolean;
 	readOnly: boolean;

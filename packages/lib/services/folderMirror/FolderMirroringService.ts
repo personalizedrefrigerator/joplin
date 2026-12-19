@@ -17,6 +17,9 @@ export default class FolderMirroringService {
 
 	public constructor() {
 		eventManager.on(EventName.ResourceChange, (event) => {
+			// ResourceEditWatcher's forwarded events only include an ID. They follow a Resource.save, which emits the full event.
+			if (!event.resource) return;
+
 			for (const mirror of this.mirrors_) {
 				mirror.onLocalItemUpdate({ type_: ModelType.Resource, ...event.resource });
 			}

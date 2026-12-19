@@ -1,12 +1,26 @@
-import { afterAllCleanUp, setupDatabaseAndSynchronizer, logger, switchClient, encryptionService, msleep, fileApi } from '../../testing/test-utils';
+import { afterAllCleanUp, setupDatabaseAndSynchronizer, logger, switchClient, encryptionService, msleep, fileApi, withWarningSilenced, expectNotThrow, runWithFakeTimers, expectThrow } from '../../testing/test-utils';
 import MasterKey from '../../models/MasterKey';
-import { checkIfCanSync, localSyncInfo, masterKeyEnabled, mergeSyncInfos, saveLocalSyncInfo, setMasterKeyEnabled, SyncInfo, syncInfoEquals, checkSyncTargetIsValid, fetchSyncInfo, onRevisionServiceSettingsChanged } from './syncInfoUtils';
+import { checkIfCanSync, localSyncInfo, localSyncInfoSelector, masterKeyEnabled, mergeSyncInfos, saveLocalSyncInfo, setMasterKeyEnabled, setMasterKeyHasBeenUsed, SyncInfo, syncInfoEquals, checkSyncTargetIsValid, fetchSyncInfo, onRevisionServiceSettingsChanged, setAppMinVersion, checkNoteLockKeyConflict, checkNoteLockKeyMigrationId } from './syncInfoUtils';
 import Setting from '../../models/Setting';
 import BaseItem from '../../models/BaseItem';
 import BaseModel from '../../models/BaseItem';
 import Logger from '@joplin/utils/Logger';
+import { State } from '../../reducer';
+import { MasterKeyEntity } from '../e2ee/types';
+import { ErrorCode } from '../../errors';
+import { Second, Day } from '@joplin/utils/time';
+
+const mergeSyncInfosWithoutHistory = (s1: SyncInfo, s2: SyncInfo) => mergeSyncInfos({ s1, s2, lastS1: undefined, lastS2: undefined });
 
 describe('syncInfoUtils', () => {
+	it('should keep selected sync info stable while the cache is unchanged', () => {
+		const cache = JSON.stringify({ version: 3 });
+		const state = { settings: { syncInfoCache: cache } } as State;
+		const firstResult = localSyncInfoSelector(state);
+
+		expect(localSyncInfoSelector({ ...state, syncStarted: true })).toBe(firstResult);
+		expect(localSyncInfoSelector({ settings: { syncInfoCache: JSON.stringify({ version: 4 }) } } as State)).not.toBe(firstResult);
+	});
 
 	beforeEach(async () => {
 		await setupDatabaseAndSynchronizer(1);
@@ -36,6 +50,26 @@ describe('syncInfoUtils', () => {
 
 		expect(masterKeyEnabled(await MasterKey.load(mk1.id))).toBe(true);
 		expect(masterKeyEnabled(await MasterKey.load(mk2.id))).toBe(false);
+	});
+
+	it('should not update an already-used master key', () => {
+		const syncInfo = new SyncInfo();
+		syncInfo.masterKeys = [{
+			id: '1',
+			content: 'content',
+			hasBeenUsed: true,
+			updated_time: 123,
+		}];
+		const setValueSpy = jest.spyOn(Setting, 'setValue');
+
+		try {
+			setMasterKeyHasBeenUsed(syncInfo, '1');
+
+			expect(syncInfo.masterKeys[0].updated_time).toBe(123);
+			expect(setValueSpy).not.toHaveBeenCalledWith('syncInfoCache', expect.anything());
+		} finally {
+			setValueSpy.mockRestore();
+		}
 	});
 
 	it('should tell if two sync info are equal', async () => {
@@ -101,24 +135,122 @@ describe('syncInfoUtils', () => {
 		syncInfo1.appMinVersion = '1.0.5';
 		const syncInfo2 = new SyncInfo();
 		syncInfo2.appMinVersion = '1.0.2';
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).appMinVersion).toBe('1.0.5');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).appMinVersion).toBe('1.0.5');
 
 		syncInfo1.appMinVersion = '2.1.0';
 		syncInfo2.appMinVersion = '2.2.5';
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).appMinVersion).toBe('2.2.5');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).appMinVersion).toBe('2.2.5');
 
 		syncInfo1.appMinVersion = '1.0.0';
 		syncInfo2.appMinVersion = '1.0.0';
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).appMinVersion).toBe('1.0.0');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).appMinVersion).toBe('1.0.0');
 
 		// Should prefer the version from syncInfo1 if versions are otherwise equal.
 		syncInfo1.appMinVersion = '1.00';
 		syncInfo2.appMinVersion = '1.0.0';
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).appMinVersion).toBe('1.00');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).appMinVersion).toBe('1.00');
 
 		syncInfo1.appMinVersion = '0.0.0';
 		syncInfo2.appMinVersion = '0.00';
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).appMinVersion).toBe('0.0.0');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).appMinVersion).toBe('0.0.0');
+	});
+
+	const noteLockKey = (id: string, updated_time: number): MasterKeyEntity => ({ id, content: `content${id}-${updated_time}`, updated_time });
+
+	const syncInfoWithNoteLockKey = (key: MasterKeyEntity, syncMigrationId: string) => {
+		const syncInfo = new SyncInfo();
+		syncInfo.noteLockKey = key ? { ...key, syncMigrationId } : null;
+		return syncInfo;
+	};
+
+	test.each([
+		['the newest copy of the same key', noteLockKey('1', 100), 'L1', noteLockKey('1', 200), 'L1', false, 'remote'],
+		['the local key when a password reset in the same lineage propagates', noteLockKey('2', 100), 'L1', noteLockKey('1', 200), 'L1', true, 'local'],
+		['the remote key in the same lineage without a propagating reset', noteLockKey('2', 300), 'L1', noteLockKey('1', 200), 'L1', false, 'remote'],
+		['the remote key from a different lineage even with a propagating reset', noteLockKey('2', 300), 'L2', noteLockKey('1', 200), 'L1', true, 'remote'],
+		['the only key, when it is remote', null, '', noteLockKey('1', 200), 'L1', false, 'remote'],
+		['the only key, when it is local', noteLockKey('1', 200), 'L1', null, '', false, 'local'],
+	])('should merge sync target info and keep %s', (_description, localKey, localLineage, remoteKey, remoteLineage, resetPropagates, winner) => {
+		const local = syncInfoWithNoteLockKey(localKey, localLineage);
+		const remote = syncInfoWithNoteLockKey(remoteKey, remoteLineage);
+		const expected = winner === 'local' ? local : remote;
+
+		const merged = mergeSyncInfos({ s1: local, s2: remote, lastS1: undefined, lastS2: undefined, resetPropagates });
+
+		expect(merged.noteLockKey).toEqual(expected.noteLockKey);
+	});
+
+	it('should refuse to merge a different lineage while local notes depend on the local key', () => {
+		const local = syncInfoWithNoteLockKey(noteLockKey('2', 300), 'L2');
+		const remote = syncInfoWithNoteLockKey(noteLockKey('1', 200), 'L1');
+
+		expect(() => mergeSyncInfos({ s1: local, s2: remote, lastS1: undefined, lastS2: undefined, hasLocalLockedNotes: true })).toThrow('different lineage');
+	});
+
+	it('should stop the sync and park the remote key when lineages differ and local notes are locked', () => {
+		const local = syncInfoWithNoteLockKey(noteLockKey('2', 300), 'L2');
+		const remote = syncInfoWithNoteLockKey(noteLockKey('1', 200), 'L1');
+
+		expect(() => checkNoteLockKeyConflict(local, remote, true, false)).toThrow(expect.objectContaining({ code: ErrorCode.NoteLockKeyConflict }));
+		expect(Setting.value('noteLock.conflictNoteLockKey')).toEqual({ noteLockKey: remote.noteLockKey });
+	});
+
+	test.each([
+		['lineages differ but no local note is locked', 'L2', false],
+		['the keys share a lineage', 'L1', true],
+	])('should let the sync continue when %s', (_description, localLineage, hasLocalLockedNotes) => {
+		const local = syncInfoWithNoteLockKey(noteLockKey('2', 300), localLineage);
+		const remote = syncInfoWithNoteLockKey(noteLockKey('1', 200), 'L1');
+
+		expect(() => checkNoteLockKeyConflict(local, remote, hasLocalLockedNotes, false)).not.toThrow();
+		expect(Setting.value('noteLock.conflictNoteLockKey')).toEqual({});
+	});
+
+	it('should keep rejecting syncs while notes depend on the parked key', () => {
+		const parked = { noteLockKey: { ...noteLockKey('1', 200), syncMigrationId: 'L1' } };
+		Setting.setValue('noteLock.conflictNoteLockKey', parked);
+		const local = syncInfoWithNoteLockKey(noteLockKey('3', 300), 'L3');
+		const remote = syncInfoWithNoteLockKey(noteLockKey('3', 300), 'L3');
+
+		expect(() => checkNoteLockKeyConflict(local, remote, false, false, true)).toThrow(expect.objectContaining({ code: ErrorCode.NoteLockKeyConflict }));
+		expect(Setting.value('noteLock.conflictNoteLockKey')).toEqual(parked);
+	});
+
+	test.each([
+		['the sync target has no key', null],
+		['the sync target has the local key', noteLockKey('3', 300)],
+	])('should drop a parked key that no note depends on when %s', (_description, remoteKey) => {
+		Setting.setValue('noteLock.conflictNoteLockKey', { noteLockKey: { ...noteLockKey('1', 200), syncMigrationId: 'L1' } });
+		const local = syncInfoWithNoteLockKey(noteLockKey('3', 300), 'L3');
+		const remote = syncInfoWithNoteLockKey(remoteKey, remoteKey ? 'L3' : '');
+
+		expect(() => checkNoteLockKeyConflict(local, remote, true, false)).not.toThrow();
+		expect(Setting.value('noteLock.conflictNoteLockKey')).toEqual({});
+	});
+
+	it('should park the new sync target key when it changed and no note depends on the old one', () => {
+		Setting.setValue('noteLock.conflictNoteLockKey', { noteLockKey: { ...noteLockKey('1', 200), syncMigrationId: 'L1' } });
+		const local = syncInfoWithNoteLockKey(noteLockKey('3', 300), 'L3');
+		const remote = syncInfoWithNoteLockKey(noteLockKey('4', 400), 'L4');
+
+		expect(() => checkNoteLockKeyConflict(local, remote, true, false)).toThrow(expect.objectContaining({ code: ErrorCode.NoteLockKeyConflict }));
+		expect(Setting.value('noteLock.conflictNoteLockKey')).toEqual({ noteLockKey: remote.noteLockKey });
+	});
+
+	test.each([
+		['no local key, remote key without an id', null, '', noteLockKey('1', 200), '', null],
+		['the same key without an id on both sides', noteLockKey('1', 200), '', noteLockKey('1', 200), '', null],
+		['the same key without an id, newer on one side', noteLockKey('1', 300), '', noteLockKey('1', 200), '', null],
+		['keys with ids', noteLockKey('2', 300), 'L2', noteLockKey('1', 200), 'L1', null],
+		['a local key without an id', noteLockKey('2', 300), '', noteLockKey('1', 200), 'L1', 'on this device'],
+		['a remote key without an id', noteLockKey('2', 300), 'L2', noteLockKey('1', 200), '', 'on the sync target'],
+	])('should check the sync migration id: %s', (_description, localKey, localId, remoteKey, remoteId, throwsFor) => {
+		const check = () => checkNoteLockKeyMigrationId(syncInfoWithNoteLockKey(localKey, localId), syncInfoWithNoteLockKey(remoteKey, remoteId));
+		if (throwsFor) {
+			expect(check).toThrow(throwsFor);
+		} else {
+			expect(check).not.toThrow();
+		}
 	});
 
 	it('should merge sync target info and takes into account usage of master key - 1', async () => {
@@ -142,12 +274,12 @@ describe('syncInfoUtils', () => {
 
 		// If one master key has been used and the other not, it should select
 		// the one that's been used regardless of timestamps.
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).activeMasterKeyId).toBe('1');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).activeMasterKeyId).toBe('1');
 
 		// If both master keys have been used it should rely on timestamp
 		// (latest modified is picked).
 		syncInfo2.masterKeys[0].hasBeenUsed = true;
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).activeMasterKeyId).toBe('2');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).activeMasterKeyId).toBe('2');
 	});
 
 	it('should merge sync target info, but should not make a disabled key the active one', async () => {
@@ -176,13 +308,28 @@ describe('syncInfoUtils', () => {
 		// **However**, if the key 1 has been disabled by user, it should
 		// **not** be picked as the active one. Instead it should use key 2,
 		// because it's still enabled.
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).activeMasterKeyId).toBe('2');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).activeMasterKeyId).toBe('2');
 
 		// If both key are disabled, we go back to the original logic, where we
 		// select the key that's been used.
 		syncInfo2.masterKeys[0].enabled = 0;
-		expect(mergeSyncInfos(syncInfo1, syncInfo2).activeMasterKeyId).toBe('1');
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).activeMasterKeyId).toBe('1');
 	});
+
+	it('should throw rather than disable E2EE locally when disabled remotely', () => runWithFakeTimers(async () => {
+		const syncInfo1 = new SyncInfo();
+		const syncInfo2 = new SyncInfo();
+
+		syncInfo1.e2ee = true;
+		syncInfo2.e2ee = true;
+
+		jest.advanceTimersByTime(Second);
+
+		syncInfo2.e2ee = false;
+
+		await expectThrow(() => mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2), 'e2eeEnabledStateConflict');
+		await expectNotThrow(() => mergeSyncInfosWithoutHistory(syncInfo2, syncInfo1));
+	}));
 
 	it('should fix the sync info if it contains invalid data', async () => {
 		logger.enabled = false;
@@ -203,6 +350,80 @@ describe('syncInfoUtils', () => {
 		expect(loaded.masterKeys.length).toBe(1);
 
 		logger.enabled = true;
+	});
+
+	it('should prefer a changed revisionServiceEnabled to an unchanged revisionServiceEnabled with far-future updatedTime', async () => {
+		const lastSyncInfo1 = new SyncInfo();
+		lastSyncInfo1.revisionServiceEnabled = true;
+		lastSyncInfo1.setKeyTimestamp('revisionServiceEnabled', Date.now() - Day);
+
+		const syncInfo1 = new SyncInfo();
+		syncInfo1.revisionServiceEnabled = true;
+		syncInfo1.setKeyTimestamp('revisionServiceEnabled', Date.now());
+
+		const syncInfo2 = new SyncInfo();
+		syncInfo2.revisionServiceEnabled = false;
+		syncInfo2.setKeyTimestamp('revisionServiceEnabled', Date.now() + 500 * Day);
+		const lastSyncInfo2 = syncInfo2;
+
+		// Should use timestamps when no history is available
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).revisionServiceEnabled).toBe(syncInfo2.revisionServiceEnabled);
+		expect(mergeSyncInfosWithoutHistory(syncInfo2, syncInfo1).revisionServiceEnabled).toBe(syncInfo2.revisionServiceEnabled);
+
+		// Should use differences otherwise
+		await withWarningSilenced(/Overriding future-timestamped key/, async () => {
+			expect(
+				mergeSyncInfos({ s1: syncInfo1, s2: syncInfo2, lastS1: lastSyncInfo1, lastS2: lastSyncInfo2 }).revisionServiceEnabled,
+			).toBe(syncInfo1.revisionServiceEnabled);
+
+			// Should be symmetric
+			expect(
+				mergeSyncInfos({ s1: syncInfo2, s2: syncInfo1, lastS1: lastSyncInfo2, lastS2: lastSyncInfo1 }).revisionServiceEnabled,
+			).toBe(syncInfo1.revisionServiceEnabled);
+		}, { requireWarning: true });
+	});
+
+	it('should prefer a changed master key to an unchanged master key with a far-future updated_time', async () => {
+		const lastSyncInfo1 = new SyncInfo();
+		lastSyncInfo1.masterKeys = [{
+			id: '1',
+			content: 'content1',
+			hasBeenUsed: true,
+			updated_time: Date.now() - Day,
+		}];
+
+		const syncInfo1 = new SyncInfo();
+		syncInfo1.masterKeys = [{
+			id: '1',
+			content: 'content2',
+			hasBeenUsed: true,
+			updated_time: Date.now(),
+		}];
+
+		const syncInfo2 = new SyncInfo();
+		syncInfo2.masterKeys = [{
+			id: '1',
+			content: 'content3',
+			hasBeenUsed: true,
+			updated_time: Date.now() + 500 * Day,
+		}];
+		const lastSyncInfo2 = syncInfo2;
+
+		// Should base on updated_time when no history is provided
+		expect(mergeSyncInfosWithoutHistory(syncInfo1, syncInfo2).masterKeys).toMatchObject([{ content: 'content3' }]);
+
+		await withWarningSilenced(/Overriding future-timestamped key with changed local value\. Key: masterKeys\.1/, async () => {
+			expect(
+				mergeSyncInfos({ s1: syncInfo1, s2: syncInfo2, lastS1: lastSyncInfo1, lastS2: lastSyncInfo2 }).masterKeys,
+			).toMatchObject([{ content: 'content2' }]);
+		}, { requireWarning: true });
+
+		// Should be symmetric
+		await withWarningSilenced(/Overriding future-timestamped key with changed remote value\. Key: masterKeys\.1/, async () => {
+			expect(
+				mergeSyncInfos({ s1: syncInfo2, s2: syncInfo1, lastS1: lastSyncInfo2, lastS2: lastSyncInfo1 }).masterKeys,
+			).toMatchObject([{ content: 'content2' }]);
+		}, { requireWarning: true });
 	});
 
 	// cSpell:disable
@@ -229,6 +450,15 @@ describe('syncInfoUtils', () => {
 					'hasBeenUsed': true,
 				},
 			],
+			'noteLockKey': {
+				'id': '400227d8a77c4d3bb7346514861c643c',
+				'created_time': 1515008161362,
+				'updated_time': 1708103706234,
+				'source_application': 'net.cozic.joplin-desktop',
+				'encryption_method': 4,
+				'checksum': '',
+				'content': '{"iv":"M1uezlW1Pu1g3dwrCTqcHg=="}',
+			},
 			'ppk': {
 				'value': {
 					'id': 'SNQ5ZCs61KDVUW2qqqqHd3',
@@ -270,6 +500,13 @@ describe('syncInfoUtils', () => {
 					'updated_time': 1708103706234,
 				},
 			],
+			'noteLockKey': {
+				'created_time': 1515008161362,
+				'encryption_method': 4,
+				'id': '400227d8a77c4d3bb7346514861c643c',
+				'source_application': 'net.cozic.joplin-desktop',
+				'updated_time': 1708103706234,
+			},
 			'ppk': {
 				'updatedTime': 1633274368892,
 				'value': {
@@ -296,10 +533,31 @@ describe('syncInfoUtils', () => {
 	});
 	// cSpell:enable
 
+	it('should handle the case where noteLockKey is absent in history', async () => {
+		const local = new SyncInfo();
+		local.noteLockKey = {
+			id: 'key-1',
+			content: 'test',
+			updated_time: Date.now(),
+		};
+		const remote = new SyncInfo();
+		remote.noteLockKey = {
+			id: 'key-2',
+			content: 'test',
+			updated_time: Date.now(),
+		};
+
+		await expectNotThrow(async () => {
+			mergeSyncInfos({ s1: local, s2: remote, lastS1: new SyncInfo(), lastS2: new SyncInfo() });
+		});
+	});
+
 	test.each([
 		['1.0.0', '1.0.4', true],
 		['1.0.0', '0.0.5', false],
 		['1.0.0', '1.0.0', true],
+		['3.7.0', '3.6.4', true],
+		['3.7.1', '3.6.4', false],
 	])('should check if it can sync', async (appMinVersion, appVersion, expected) => {
 		let succeeded = true;
 		try {
@@ -311,6 +569,21 @@ describe('syncInfoUtils', () => {
 		}
 
 		expect(succeeded).toBe(expected);
+	});
+
+	test('should update appMinVersion in the sync info cache with a new minimum version', () => {
+		const { reset } = setAppMinVersion('3.5.0');
+		try {
+			Setting.setValue('syncInfoCache', JSON.stringify({ appMinVersion: '3.0.0' }));
+			expect(localSyncInfo()).toMatchObject({ appMinVersion: '3.5.0' });
+		} finally {
+			reset();
+		}
+	});
+
+	test('should preserve a v3.7.0 version stored in the sync info cache', () => {
+		Setting.setValue('syncInfoCache', JSON.stringify({ appMinVersion: '3.7.0' }));
+		expect(localSyncInfo()).toMatchObject({ appMinVersion: '3.7.0' });
 	});
 
 	test('should not throw if the sync info being parsed is invalid', async () => {
@@ -332,8 +605,9 @@ describe('syncInfoUtils', () => {
 		expect(result.version).toEqual(0);
 		expect(result.ppk).toEqual(null);
 		expect(result.e2ee).toEqual(false);
-		expect(result.appMinVersion).toEqual('3.0.0');
+		expect(result.appMinVersion).toEqual('3.7.0');
 		expect(result.masterKeys).toEqual([]);
+		expect(result.noteLockKey).toEqual(null);
 
 		Logger.globalLogger.enabled = true;
 	});
@@ -415,7 +689,7 @@ describe('syncInfoUtils', () => {
 		s2.setKeyTimestamp('revisionServiceEnabled', 100);
 		s2.setKeyTimestamp('revisionServiceTtlDays', 200);
 
-		const merged = mergeSyncInfos(s1, s2);
+		const merged = mergeSyncInfosWithoutHistory(s1, s2);
 		expect(merged.revisionServiceEnabled).toBe(false);
 		expect(merged.revisionServiceTtlDays).toBe(90);
 	});

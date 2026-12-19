@@ -3,10 +3,11 @@
 import eventManager, { EventName, WindowCloseEvent, WindowOpenEvent } from '../../../eventManager';
 import Setting from '../../../models/Setting';
 import { defaultWindowId } from '../../../reducer';
-import Plugin from '../Plugin';
+import Plugin, { MessageListenerCallback } from '../Plugin';
 import createViewHandle from '../utils/createViewHandle';
+import { PluginStore } from '../ViewController';
 import WebviewController, { ContainerType } from '../WebviewController';
-import { ActivationCheckCallback, EditorActivationCheckFilterObject, FilterHandler, ViewHandle, UpdateCallback, EditorPluginCallbacks } from './types';
+import { ActivationCheckCallback, EditorActivationCheckFilterObject, FilterHandler, ViewHandle, UpdateCallback, EditorPluginCallbacks, InsertTextCallback } from './types';
 
 interface SaveNoteOptions {
 	/**
@@ -63,14 +64,12 @@ type ActivationCheckSlice = Pick<EditorActivationCheckFilterObject, 'effectiveNo
  */
 export default class JoplinViewsEditors {
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	private store: any;
+	private store: PluginStore;
 	private plugin: Plugin;
 	private activationCheckHandlers_: Record<string, FilterHandler<EditorActivationCheckFilterObject>> = {};
 	private unhandledActivationCheck_: Map<string, ActivationCheckSlice> = new Map();
 
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
-	public constructor(plugin: Plugin, store: any) {
+	public constructor(plugin: Plugin, store: PluginStore) {
 		this.store = store;
 		this.plugin = plugin;
 	}
@@ -198,8 +197,7 @@ export default class JoplinViewsEditors {
 	/**
 	 * See [[JoplinViewPanels]]
 	 */
-	// eslint-disable-next-line @typescript-eslint/ban-types -- Old code before rule was applied
-	public async onMessage(handle: ViewHandle, callback: Function): Promise<void> {
+	public async onMessage(handle: ViewHandle, callback: MessageListenerCallback): Promise<void> {
 		return this.controller(handle).onMessage(callback);
 	}
 
@@ -260,9 +258,23 @@ export default class JoplinViewsEditors {
 	}
 
 	/**
+	 * Emitted when the application inserts text in the editor while your editor is visible, for
+	 * example when the user picks a note with "Link to note", or when a plugin executes the
+	 * `insertText` command. The text should be inserted at the cursor position, or replace the
+	 * selected text, as the built-in editors do.
+	 *
+	 * If your editor does not register this callback, the text is not inserted anywhere.
+	 *
+	 * <span class="platform-desktop">desktop</span>
+	 */
+	public async onInsertText(handle: ViewHandle, callback: InsertTextCallback): Promise<void> {
+		this.controller(handle).onInsertText(callback);
+	}
+
+	/**
 	 * See [[JoplinViewPanels]]
 	 */
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Old code before rule was applied
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Plugin API: messages exchanged with webview can be of any serialisable type
 	public postMessage(handle: ViewHandle, message: any): void {
 		return this.controller(handle).postMessage(message);
 	}

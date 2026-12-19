@@ -1,5 +1,5 @@
 import { _ } from '../locale';
-import ReportService, { ReportSection } from './ReportService';
+import ReportService, { ReportItem, ReportSection } from './ReportService';
 import { createNTestNotes, decryptionWorker, encryptionService, loadEncryptionMasterKey, setupDatabaseAndSynchronizer, supportDir, switchClient, syncTargetId, synchronizer, synchronizerStart } from '../testing/test-utils';
 import Folder from '../models/Folder';
 import BaseItem from '../models/BaseItem';
@@ -10,6 +10,10 @@ import { loadMasterKeysFromSettings, setupAndEnableEncryption } from './e2ee/uti
 import Setting from '../models/Setting';
 import DecryptionWorker from './DecryptionWorker';
 import { ModelType } from '../BaseModel';
+import Revision from '../models/Revision';
+import Tag from '../models/Tag';
+import { ErrorCode } from '../errors';
+import { setEncryptionEnabled } from './synchronizer/syncInfoUtils';
 
 
 const firstSectionWithTitle = (report: ReportSection[], title: string) => {
@@ -107,6 +111,42 @@ describe('ReportService', () => {
 		await switchClient(1);
 	});
 
+	it('should include sync-eligible conflict notes in sync status totals', async () => {
+		const originalNote = await Note.save({ title: 'Original' });
+		await Note.save({
+			title: 'Sync-eligible conflict',
+			is_conflict: 1,
+			conflict_original_id: originalNote.id,
+		});
+		await Note.save({ title: 'Conflict without original', is_conflict: 1 });
+		await Note.save({
+			title: 'Trashed conflict without original',
+			is_conflict: 1,
+			deleted_time: Date.now(),
+		});
+		const conflictWithStaleShareId = await Note.save({
+			title: 'Conflict with stale share ID',
+			is_conflict: 1,
+			conflict_original_id: originalNote.id,
+			share_id: 'share-id',
+		});
+
+		// While the conflict has a share ID, it is excluded from sync. This prevents
+		// it from being sent to share recipients or rejected by a read-only share.
+		const statusBeforeShareIdUpdate = await new ReportService().syncStatus(syncTargetId());
+		expect(statusBeforeShareIdUpdate.items.Note).toEqual({ total: 2, synced: 0 });
+
+		await synchronizerStart();
+
+		// Synchronisation clears the stale share ID, keeping the conflict private to
+		// the current account while allowing it to sync between that account's devices.
+		expect((await Note.load(conflictWithStaleShareId.id)).share_id).toBe('');
+		const status = await new ReportService().syncStatus(syncTargetId());
+		expect(status.items.Note).toEqual({ total: 3, synced: 3 });
+		expect(status.conflicted.total).toBe(3);
+		expect(status.total.synced).toBe(status.total.total);
+	});
+
 	it('should move sync errors to the "ignored" section after clicking "ignore"', async () => {
 		const folder = await Folder.save({ title: 'Test' });
 		const noteCount = 5;
@@ -172,6 +212,53 @@ describe('ReportService', () => {
 			}
 		}
 		expect(await BaseItem.syncDisabledItemsCountIncludingIgnored(syncTargetId())).toBe(noteCount - 1);
+	});
+
+	it('should list disabled items of types without a title', async () => {
+		const note = await Note.save({ title: 'Test note', body: 'Test body' });
+		const tag = await Tag.save({ title: 'Test tag' });
+		const noteTag = await Tag.addNote(tag.id, note.id);
+		const revision = await Revision.save({ item_id: note.id, item_type: ModelType.Note, parent_id: '', item_updated_time: 1 });
+
+		const items = [
+			{ id: note.id, type_: ModelType.Note },
+			{ id: noteTag.id, type_: ModelType.NoteTag },
+			{ id: revision.id, type_: ModelType.Revision },
+		];
+		for (const item of items) {
+			await BaseItem.saveSyncDisabled(syncTargetId(), item, 'Test reason');
+		}
+
+		const sectionText = sectionBodyToText(getCannotSyncSection(await new ReportService().status(syncTargetId())));
+		for (const item of items) {
+			expect(sectionText).toContain(item.id);
+		}
+
+		const disabledNote = (await BaseItem.syncDisabledItems(syncTargetId())).find(row => row.syncInfo.item_id === note.id);
+		expect(disabledNote.item.title).toBe('Test note');
+	});
+
+	it('should list changes waiting to be uploaded without encryption, and only offer to unignore them', async () => {
+		setEncryptionEnabled(true);
+		const folder = await Folder.save({ title: 'published folder', is_shared: 1 });
+		const note = await Note.save({ title: 'held back', parent_id: folder.id, is_shared: 1 });
+		await BaseItem.saveSyncDisabled(syncTargetId(), note, ErrorCode.PlaintextUploadNotConfirmed);
+
+		const findRow = (section: ReportSection) => section.body.find(item => typeof item !== 'string' && item.text?.includes(note.id)) as ReportItem;
+
+		let row = findRow(getCannotSyncSection(await new ReportService().status(syncTargetId())));
+		expect(row.text).toBe(`held back (${note.id}) is waiting to be uploaded without encryption: In published notebook "published folder"`);
+		expect(row.canRetry).toBe(false);
+		// Held-back changes have their own banner
+		expect(await BaseItem.syncDisabledItemsCount(syncTargetId())).toBe(0);
+
+		await row.ignoreHandler();
+		row = findRow(getIgnoredSection(await new ReportService().status(syncTargetId())));
+		expect(row.canRetry).toBe(true);
+
+		await row.retryHandler();
+		expect(findRow(getCannotSyncSection(await new ReportService().status(syncTargetId()))).canIgnore).toBe(true);
+		expect(await BaseItem.plaintextUploadHeldBackSyncItems(syncTargetId())).toHaveLength(1);
 	});
 
 	it('should support ignoring sync errors for resources that failed to download', async () => {
