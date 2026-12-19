@@ -909,4 +909,25 @@ describe('FolderMirroringService', () => {
 		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id}) edited`);
 		expect(await fs.readFile(sourcePath, 'utf8')).toContain('[link](./renamed.md) edited');
 	});
+
+	test.each([
+		DirectoryWatchEventType.Add,
+		DirectoryWatchEventType.Change,
+	])('should rename a folder on disk when its .folder.yml title changes (event type: %s)', async (eventType) => {
+		const tempDir = await createTempDir();
+		const folder = await Folder.save({ title: 'Original', parent_id: '' });
+		await Note.save({ title: 'Note', body: '', parent_id: folder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const folderInfoPath = join(tempDir, 'Original', '.folder.yml');
+		await fs.writeFile(folderInfoPath, `title: Updated\nid: ${folder.id}\n`);
+		watcher.emit(eventType, folderInfoPath);
+		await mirror.waitForIdle();
+
+		expect((await Folder.load(folder.id)).title).toBe('Updated');
+		expect(await fs.pathExists(join(tempDir, 'Updated', 'Note.md'))).toBe(true);
+		expect(await fs.pathExists(join(tempDir, 'Original'))).toBe(false);
+	});
 });

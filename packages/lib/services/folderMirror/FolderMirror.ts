@@ -692,9 +692,12 @@ export default class {
 					return;
 				}
 
-				if (event.type === DirectoryWatchEventType.Add) { // File created, renamed, or deleted
+				// Changes to existing files are sometimes reported as additions (e.g. just after watching starts on macOS).
+				const isExistingItem = item.id && this.remoteTree_.hasPath(path) && this.remoteTree_.idAtPath(path) === item.id;
+
+				if (event.type === DirectoryWatchEventType.Add && !isExistingItem) { // File created, renamed, or deleted
 					await handleFileAdd(path, item);
-				} else if (event.type === DirectoryWatchEventType.Change) {
+				} else if (event.type === DirectoryWatchEventType.Add || event.type === DirectoryWatchEventType.Change) {
 					if (!item.id && this.remoteTree_.hasPath(path)) {
 						item.id = this.remoteTree_.idAtPath(path);
 					}
