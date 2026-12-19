@@ -825,4 +825,47 @@ describe('FolderMirroringService', () => {
 
 		expect((await Note.load(note.id)).user_created_time).toBe(Date.UTC(2020, 0, 2, 3, 4, 5));
 	});
+
+	test.each([
+		{ label: 'a BOM', prefix: '\uFEFF', lineEnding: '\n' },
+		{ label: 'CRLF line endings', prefix: '', lineEnding: '\r\n' },
+		{ label: 'a BOM and CRLF line endings', prefix: '\uFEFF', lineEnding: '\r\n' },
+	])('should load notes from files with $label', async ({ prefix, lineEnding }) => {
+		const tempDir = await createTempDir();
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const id = '1234567890abcdef1234567890abcdef';
+		const lines = ['---', 'title: Title', `id: ${id}`, '---', '', 'Line 1', 'Line 2'];
+		const notePath = join(tempDir, 'note.md');
+		await fs.writeFile(notePath, prefix + lines.join(lineEnding));
+		watcher.emit(DirectoryWatchEventType.Add, notePath);
+		await mirror.waitForIdle();
+
+		expect(await Note.load(id)).toMatchObject({ title: 'Title', body: 'Line 1\nLine 2' });
+	});
+
+	test.each([
+		{ label: 'LF', body: 'Line 1\nLine 2' },
+		{ label: 'CRLF', body: 'Line 1\r\nLine 2' },
+	])('should not save a note that uses $label when only the line endings of its file change', async ({ body }) => {
+		const tempDir = await createTempDir();
+		const { id } = await Note.save({ title: 'Note', body, parent_id: '' });
+		const originalNote = await Note.load(id);
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const notePath = join(tempDir, 'Note.md');
+		const fileContent = await fs.readFile(notePath, 'utf8');
+		for (const lineEnding of ['\r\n', '\n']) {
+			await fs.writeFile(notePath, fileContent.replace(/\r?\n/g, lineEnding));
+			watcher.emit(DirectoryWatchEventType.Change, notePath);
+			await mirror.waitForIdle();
+			expect(await Note.load(id)).toEqual(originalNote);
+
+			await mirror.fullSync();
+			expect(await Note.load(id)).toEqual(originalNote);
+		}
+	});
 });

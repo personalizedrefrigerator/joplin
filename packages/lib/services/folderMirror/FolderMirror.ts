@@ -23,6 +23,7 @@ import resourceToMetadataYml from './utils/resourceToMetadataYml';
 import Logger from '@joplin/utils/Logger';
 import keysMatch from './utils/keysMatch';
 import mergeTrees from './utils/mergeTrees';
+import { normalizeLineEndings } from '../../string-utils';
 const { ALL_NOTES_FILTER_ID } = require('../../reserved-ids.js');
 
 // A logger for less verbose logs (debugLogger is for very verbose logging).
@@ -60,6 +61,11 @@ const normalizeFieldForComparison = (key: string, value: unknown) => {
 	default:
 		return value || '';
 	}
+};
+
+// Both trees use LF line endings. Otherwise, notes that use CRLF would never match their mirrored files.
+const withNormalizedBody = (note: NoteEntity): NoteEntity => {
+	return { ...note, body: normalizeLineEndings(note.body ?? '') };
 };
 
 enum FolderMirrorEventType {
@@ -440,7 +446,7 @@ export default class {
 				}
 
 				if (!note.deleted_time) {
-					await this.localTree_.addItemTo(basePath, note, noOpActionListeners);
+					await this.localTree_.addItemTo(basePath, withNormalizedBody(note), noOpActionListeners);
 				}
 			}
 		};
@@ -495,7 +501,9 @@ export default class {
 		if (item.type_ === ModelType.Resource) {
 			// Resources generally don't have a parent_id or deleted_time, so these need to be added.
 			item = { parent_id: resourcesDirId, deleted_time: 0, ...item };
-		} else if (item.type_ !== ModelType.Folder && item.type_ !== ModelType.Note) {
+		} else if (item.type_ === ModelType.Note) {
+			item = withNormalizedBody(item as NoteEntity);
+		} else if (item.type_ !== ModelType.Folder) {
 			throw new Error('databaseItemChangeTask only supports notes, resources, and folders');
 		}
 

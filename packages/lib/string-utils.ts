@@ -309,6 +309,10 @@ export const stripBom = (text: string) => {
 	return text.replace(/^\ufeff/u, '');
 };
 
+export const normalizeLineEndings = (text: string) => {
+	return text.replace(/\r\n/g, '\n');
+};
+
 // *Roughly* splits the given `text` into words. This function does no parsing and
 // will not be correct in all cases.
 export const splitByMarkdownFormattingApproximate = (text: string) => {

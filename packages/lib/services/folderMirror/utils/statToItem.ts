@@ -11,6 +11,7 @@ import { Stat } from '../../../fs-driver-base';
 import ItemTree from '../ItemTree';
 import { resourceMetadataExtension, resourcesDirItem, resourcesDirName } from '../constants';
 import loadResourceMetadata from './loadResourceMetadata';
+import { normalizeLineEndings, stripBom } from '../../../string-utils';
 
 const statToItem = async (baseFolderPath: string, stat: Stat, remoteTree: ItemTree): Promise<FolderItem|null> => {
 	const base: FolderItem = {
@@ -72,7 +73,8 @@ const statToItem = async (baseFolderPath: string, stat: Stat, remoteTree: ItemTr
 		};
 	} else if (isNote) {
 		const fileContent = await shim.fsDriver().readFile(join(baseFolderPath, stat.path), 'utf8');
-		const { metadata } = parseFrontMatter(fileContent);
+		// stripBom: UTF-8 byte order marks prevent correct parsing of frontmatter
+		const { metadata } = parseFrontMatter(normalizeLineEndings(stripBom(fileContent)));
 
 		result = {
 			// These properties need to be present to allow comparisons to work correctly.
