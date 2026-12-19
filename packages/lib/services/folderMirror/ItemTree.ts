@@ -1,10 +1,9 @@
 import { dirname, join } from 'path/posix';
-import { FolderItem } from './types';
+import { FolderItem, isNoteItem, isResourceItem } from './types';
 import { extname, normalize } from 'path';
 import { ModelType } from '../../BaseModel';
 import time from '../../time';
 import { LinkTrackerWrapper } from './LinkTracker';
-import { ResourceEntity } from '../database/types';
 import debugLogger from './utils/debugLogger';
 import encodeTitle from './utils/encodeTitle';
 
@@ -105,17 +104,16 @@ export default class ItemTree {
 	private getUniqueItemPathInParent(parentPath: string, item: FolderItem, allowPresentPaths: string[] = []) {
 		let baseName = encodeTitle(item.title);
 		let extension = '';
-		if (item.type_ === ModelType.Note) {
+		if (isNoteItem(item)) {
 			extension = '.md';
-		} else if (item.type_ === ModelType.Resource) {
-			const resource = item as ResourceEntity;
+		} else if (isResourceItem(item)) {
 			// Prefer filename and file_extension, when available.
-			extension = resource.file_extension ?? extname(resource.filename ?? '');
+			extension = item.file_extension ?? extname(item.filename ?? '');
 			if (!extension.startsWith('.')) {
 				extension = `.${extension}`;
 			}
 
-			baseName = resource.filename ? resource.filename : baseName;
+			baseName = item.filename ? item.filename : baseName;
 			if (baseName.endsWith(extension)) {
 				baseName = baseName.substring(0, baseName.length - extension.length);
 			}

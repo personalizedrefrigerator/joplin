@@ -1,8 +1,7 @@
 import { dirname, join, relative } from 'path/posix';
-import { ModelType } from '../../BaseModel';
 import { NoteEntity } from '../database/types';
 import ItemTree from './ItemTree';
-import { FolderItem } from './types';
+import { FolderItem, isNoteItem, isResourceItem } from './types';
 import debugLogger from './utils/debugLogger';
 
 export enum LinkType {
@@ -145,9 +144,7 @@ export default class LinkTracker {
 	}
 
 	public async onItemUpdate(linkType: LinkType, item: FolderItem) {
-		const isNote = item.type_ === ModelType.Note;
-		const isResource = item.type_ === ModelType.Resource;
-		if (!isNote && !isResource) return;
+		if (!isNoteItem(item) && !isResourceItem(item)) return;
 
 		const itemPath = this.tree.pathFromId(item.id);
 		const itemParentPath = dirname(itemPath);
@@ -155,11 +152,10 @@ export default class LinkTracker {
 		debugLogger.debug(`LinkTracker.onItemUpdate ${item.title}@${itemPath}`);
 		debugLogger.group();
 
-		if (isNote) {
+		if (isNoteItem(item)) {
 			debugLogger.debug('It\'s a note -- can link to other items');
 
-			const note = (item as NoteEntity);
-			const body = note.body;
+			const body = item.body;
 
 			let links = linkType === LinkType.PathLink ? getPathLinks(body) : getIdLinks(body);
 			if (linkType === LinkType.PathLink) {
@@ -175,13 +171,13 @@ export default class LinkTracker {
 					if (!this.unresolvedLinkToSourceId_.has(normalizedLink)) {
 						this.unresolvedLinkToSourceId_.set(normalizedLink, new Set());
 					}
-					this.unresolvedLinkToSourceId_.get(normalizedLink).add(note.id);
+					this.unresolvedLinkToSourceId_.get(normalizedLink).add(item.id);
 					debugLogger.debug('marked link', link, 'to', normalizedLink, 'as unresolved');
 				} else {
 					if (!this.linkTargetIdToSource_.has(id)) {
 						this.linkTargetIdToSource_.set(id, new Set());
 					}
-					this.linkTargetIdToSource_.get(id).add(note.id);
+					this.linkTargetIdToSource_.get(id).add(item.id);
 				}
 			}
 		}
@@ -230,11 +226,10 @@ export default class LinkTracker {
 				continue;
 			}
 
-			const itemWithLink = this.tree.getAtId(itemId);
-			if (itemWithLink.type_ === ModelType.Note) {
+			const note = this.tree.getAtId(itemId);
+			if (isNoteItem(note)) {
 				debugLogger.debug('update linked item', this.tree.pathFromId(itemId));
 
-				const note = itemWithLink as NoteEntity;
 				const parentPath = dirname(this.tree.pathFromId(note.id));
 				let body = note.body;
 				for (const regex of pathLinkRegexes) {
@@ -252,9 +247,9 @@ export default class LinkTracker {
 					});
 				}
 				if (body !== note.body) {
-					debugLogger.debug('Item body change in', itemWithLink.title, note.body, '->', body);
+					debugLogger.debug('Item body change in', note.title, note.body, '->', body);
 					await this.onNoteUpdate({
-						...itemWithLink,
+						...note,
 						body,
 					});
 				}

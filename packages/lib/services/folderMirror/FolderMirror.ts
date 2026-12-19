@@ -4,10 +4,10 @@ import Folder, { FolderEntityWithChildren } from '../../models/Folder';
 import Note from '../../models/Note';
 import shim from '../../shim';
 import { serialize } from '../../utils/frontMatter';
-import { FolderEntity, NoteEntity, ResourceEntity } from '../database/types';
+import { NoteEntity, ResourceEntity } from '../database/types';
 import { basename, dirname, join, relative } from 'path';
 import writeFolderInfo from './utils/folderInfo/writeFolderInfo';
-import { FolderItem, ResourceItem } from './types';
+import { FolderItem, ResourceItem, isFolderItem, isNoteItem, isResourceItem } from './types';
 import ItemTree, { ActionListeners, AddOrUpdateEvent, noOpActionListeners } from './ItemTree';
 import uuid from '../../uuid';
 import BaseItem from '../../models/BaseItem';
@@ -128,22 +128,20 @@ export default class {
 			}
 
 			let result;
-			if (item.type_ === ModelType.Folder) {
+			if (isFolderItem(item)) {
 				result = await Folder.save(item, { isNew });
-			} else if (item.type_ === ModelType.Note) {
-				const note = item as NoteEntity;
+			} else if (isNoteItem(item)) {
 				const toSave = {
-					...note,
-					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, note.body, event.path),
+					...item,
+					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body, event.path),
 				};
 				result = await Note.save(toSave, { isNew });
-			} else if (item.type_ === ModelType.Resource) {
+			} else if (isResourceItem(item)) {
 				if (event.path.endsWith(resourceMetadataExtension)) {
 					logger.warn('Attempting to save a metadata file as a new local file. This is probably a mistake. Path:', event.path);
 				}
 
-				const resource = item as ResourceItem;
-				const toSave = { ...resource };
+				const toSave = { ...item };
 
 				// Remove filled properties
 				delete toSave.parent_id;
@@ -225,7 +223,7 @@ export default class {
 			debugLogger.debug('remote.update', path);
 
 			const fullPath = join(baseFilePath, path);
-			if (item.type_ === ModelType.Folder) {
+			if (isFolderItem(item)) {
 				await shim.fsDriver().mkdir(fullPath);
 
 				// No need to store .folder.yml for virtual folders --- these folders won't be
@@ -233,15 +231,14 @@ export default class {
 				if (!item.virtual) {
 					await writeFolderInfo(fullPath, {
 						id: item.id,
-						icon: (item as FolderEntity).icon,
+						icon: item.icon,
 						title: item.title,
 					});
 				}
-			} else if (item.type_ === ModelType.Note) {
-				const note = item as NoteEntity;
+			} else if (isNoteItem(item)) {
 				const toSave = {
-					...note,
-					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.PathLink, note.body, path),
+					...item,
+					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.PathLink, item.body, path),
 				};
 				await shim.fsDriver().writeFile(fullPath, await getNoteMd(toSave), 'utf8');
 
@@ -503,8 +500,8 @@ export default class {
 		if (item.type_ === ModelType.Resource) {
 			// Resources generally don't have a parent_id or deleted_time, so these need to be added.
 			item = { parent_id: resourcesDirId, deleted_time: 0, ...item };
-		} else if (item.type_ === ModelType.Note) {
-			item = withNormalizedBody(item as NoteEntity);
+		} else if (isNoteItem(item)) {
+			item = withNormalizedBody(item);
 		} else if (item.type_ !== ModelType.Folder) {
 			throw new Error('databaseItemChangeTask only supports notes, resources, and folders');
 		}
@@ -516,14 +513,13 @@ export default class {
 			localItem = this.localTree_.getAtId(item.id);
 
 			// Ensure that all links are database links so we can do a comparison
-			if (localItem.type_ === ModelType.Note) {
+			if (isNoteItem(localItem)) {
 				const path = this.localTree_.pathFromId(item.id);
-				const body = (localItem as NoteEntity).body;
 				localItem = {
 					...localItem,
 					// Use remoteLinkTracker_ -- its paths are more likely to be accurate to
 					// the file system after a full sync has completed.
-					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, body, path),
+					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, localItem.body, path),
 				};
 			}
 
@@ -533,12 +529,11 @@ export default class {
 			}
 		}
 
-		if (item.type_ === ModelType.Note) {
+		if (isNoteItem(item)) {
 			const oldBody = (localItem as NoteEntity)?.body ?? '';
 			const oldLinkedResources = await Note.linkedResourceIds(oldBody);
 
-			const newBody = (item as NoteEntity).body;
-			const newLinkedResources = await Note.linkedResourceIds(newBody);
+			const newLinkedResources = await Note.linkedResourceIds(item.body);
 
 			// Handle just-attached resources.
 			// TODO: Should this be done with LinkTracker?
@@ -565,9 +560,8 @@ export default class {
 	}
 
 	private withIdLinks_ = (path: string, item: FolderItem): FolderItem => {
-		if (item.type_ !== ModelType.Note) return item;
-		const body = (item as NoteEntity).body ?? '';
-		return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, body, path) };
+		if (!isNoteItem(item)) return item;
+		return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body ?? '', path) };
 	};
 
 	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
@@ -586,9 +580,9 @@ export default class {
 
 	// The link tracker needs the links in the remote tree to match those in the file.
 	private async updateRemoteTreeLinks_(path: string, item: FolderItem) {
-		if (item.type_ !== ModelType.Note) return;
+		if (!isNoteItem(item)) return;
 
-		const updatedItem = { ...this.remoteTree_.getAtPath(path), body: (item as NoteEntity).body };
+		const updatedItem = { ...this.remoteTree_.getAtPath(path), body: item.body };
 		await this.remoteTree_.updateAtPath(path, updatedItem, noOpActionListeners);
 	}
 
