@@ -210,6 +210,12 @@ describe('InteropService_Importer_Md_frontmatter', () => {
 		expect(note.todo_completed).toBeGreaterThan(0);
 	});
 
+	it('should import the completion time of completed tasks', async () => {
+		const note = await importTestFile('task_completed_time.md');
+
+		expect(note.todo_completed).toBe(Date.UTC(2021, 1, 3, 4, 5, 6));
+	});
+
 	it('should import notes that are not tasks', async () => {
 		const note = await importTestFile('not_a_task.md');
 

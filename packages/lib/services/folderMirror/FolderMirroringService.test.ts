@@ -955,4 +955,20 @@ describe('FolderMirroringService', () => {
 		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id}) edited`);
 		expect(await fs.readFile(sourcePath, 'utf8')).toContain(`[link](./${targetPath}) edited`);
 	});
+
+	test('should preserve the completion time when the file of a completed to-do is edited', async () => {
+		const tempDir = await createTempDir();
+		const completedTime = Date.UTC(2020, 1, 2, 3, 4, 5);
+		const { id } = await Note.save({ title: 'Task', body: 'Test', is_todo: 1, todo_completed: completedTime, parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const notePath = join(tempDir, 'Task.md');
+		await fs.appendFile(notePath, ' edited');
+		watcher.emit(DirectoryWatchEventType.Change, notePath);
+		await mirror.waitForIdle();
+
+		expect(await Note.load(id)).toMatchObject({ body: 'Test edited', todo_completed: completedTime });
+	});
 });

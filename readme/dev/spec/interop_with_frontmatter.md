@@ -31,6 +31,7 @@ All of the below fields are supported by both the exporter and the importer.
 - `longitude`: Longitude where note was created
 - `altitude`: Altitude where note was created
 - `completed?`: Exists if the note is a todo, indicates if the todo is completed
+- `completed_time`: Exists if the note is a completed todo, time at which the todo was completed. If not present, defaults to the `updated` time (or the current time if missing `updated`).
 - `due`: Exists if the note is a todo, due date (alarm time) of note
 - `tags`: List of all associated tag names
 

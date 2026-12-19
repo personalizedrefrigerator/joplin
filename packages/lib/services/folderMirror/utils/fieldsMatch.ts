@@ -4,7 +4,9 @@ import { Second } from '@joplin/utils/time';
 const normalizeField = (key: string, value: unknown) => {
 	switch (key) {
 	case 'todo_completed':
-		// The completion time isn't loaded from files
+		// Don't compare completed_time for to-dos: This would lead to fieldsMatch returning `false` in cases
+		// where the items are the same. If missing from the file, completed_time usually defaults to Date.now(),
+		// so the time can be different each time the file is loaded.
 		return !!value;
 	case 'todo_due':
 	case 'user_created_time':

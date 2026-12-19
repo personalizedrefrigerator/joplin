@@ -251,8 +251,9 @@ export const parse = (note: string): ParsedMeta => {
 
 	if (metadata.is_todo) {
 		if (isTruthy(asString(md['completed?']))) {
-			// Completed time isn't preserved, so we use a sane choice here
-			metadata['todo_completed'] = metadata['user_updated_time'] ?? Date.now();
+			// The completed time may be missing (e.g. in files from other apps), so we use a sane choice here
+			const defaultCompletedTime = metadata['user_updated_time'] ?? Date.now();
+			metadata['todo_completed'] = dateStringToDate(asString(md['completed_time']), defaultCompletedTime);
 		}
 		if ('due' in md) {
 			const due_date = dateStringToDate(asString(md['due']), null);
