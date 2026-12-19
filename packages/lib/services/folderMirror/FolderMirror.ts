@@ -43,6 +43,25 @@ const getNoteMd = async (note: NoteEntity) => {
 	return serialize(toSave, tagTitles, { includeId: true, replaceResourceLinks: false });
 };
 
+// Converts a field to the precision with which it's stored in a file, so that it can be compared.
+const normalizeFieldForComparison = (key: string, value: unknown) => {
+	switch (key) {
+	case 'todo_completed':
+		// The completion time isn't loaded from files
+		return !!value;
+	case 'todo_due':
+	case 'user_created_time':
+	case 'user_updated_time':
+		return Math.floor(Number(value || 0) / 1000);
+	case 'latitude':
+	case 'longitude':
+	case 'altitude':
+		return Number(value || 0);
+	default:
+		return value || '';
+	}
+};
+
 enum FolderMirrorEventType {
 	FullSync = 'fullSync',
 	WatcherEvent = 'watcherEvent',
@@ -535,6 +554,39 @@ export default class {
 		await this.remoteTree_.deleteItemAtId(id, this.modifyRemoteActions_);
 	}
 
+	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
+	// TODO: This is also true if a link in an unchanged note can now be resolved, but is still unresolved in the database.
+	private matchesRemoteTree_(path: string, item: FolderItem) {
+		if (!item.id || !this.remoteTree_.hasPath(path)) return false;
+
+		const knownItem = this.remoteTree_.getAtPath(path);
+		// TODO: Also handle resources. This requires checking whether the resource's file has changed.
+		if (knownItem.type_ === ModelType.Resource) return false;
+
+		const toComparable = (item: FolderItem): Record<string, unknown> => {
+			if (item.type_ !== ModelType.Note) return { ...item };
+			const body = (item as NoteEntity).body ?? '';
+			return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, body, path) };
+		};
+		const before = toComparable(knownItem);
+		const after = toComparable(item);
+
+		// Only fields present in the file can change the database.
+		const ignoredFields = ['parent_id', 'updated_time', 'deleted_time'];
+		return Object.keys(after).every(key => {
+			return ignoredFields.includes(key)
+				|| normalizeFieldForComparison(key, before[key]) === normalizeFieldForComparison(key, after[key]);
+		});
+	}
+
+	// The link tracker needs the links in the remote tree to match those in the file.
+	private async updateRemoteTreeLinks_(path: string, item: FolderItem) {
+		if (item.type_ !== ModelType.Note) return;
+
+		const updatedItem = { ...this.remoteTree_.getAtPath(path), body: (item as NoteEntity).body };
+		await this.remoteTree_.updateAtPath(path, updatedItem, noOpActionListeners);
+	}
+
 	private async handleWatcherEventTask(event: DirectoryWatchEvent): Promise<void> {
 		const itemAtPath = async (relativePath: string) => {
 			let stat = await shim.fsDriver().stat(join(this.baseFilePath, relativePath));
@@ -548,6 +600,13 @@ export default class {
 
 			item ??= await itemAtPath(path);
 			if (!item) return; // Unsupported
+
+			// Watcher events are also sent for files written by the mirror. By the time such an event is handled,
+			// the database may have newer changes, which must not be replaced with the file's content.
+			if (this.matchesRemoteTree_(path, item)) {
+				await this.updateRemoteTreeLinks_(path, item);
+				return;
+			}
 
 			// Un-deletes the item, if it's already present in the database.
 			item = { ...item, deleted_time: 0 };
@@ -624,6 +683,12 @@ export default class {
 				} else if (event.type === DirectoryWatchEventType.Change) {
 					if (!item.id && this.remoteTree_.hasPath(path)) {
 						item.id = this.remoteTree_.idAtPath(path);
+					}
+
+					// Avoid replacing newer changes in the database (see handleFileAdd)
+					if (this.matchesRemoteTree_(path, item)) {
+						await this.updateRemoteTreeLinks_(path, item);
+						return;
 					}
 
 					const originalRemoteItem = this.remoteTree_.getAtId(item.id);

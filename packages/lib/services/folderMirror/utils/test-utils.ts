@@ -9,6 +9,8 @@ import reducer, { defaultState } from '../../../reducer';
 import { createStore } from 'redux';
 import BaseItem from '../../../models/BaseItem';
 import FolderMirroringService from '../FolderMirroringService';
+import shim from '../../../shim';
+import { DirectoryWatchEventType, OnWatchEventListener } from '../../../fs-driver-base';
 const md5 = require('md5');
 
 
@@ -43,6 +45,21 @@ export const waitForTestNoteToBeWritten = async (parentDir: string) => {
 	const waitForDeleteAction = waitForNoteChange(item => item.body === 'waitForActionsToComplete');
 	await fs.remove(join(parentDir, 'waitForQueue.md'));
 	await waitForDeleteAction;
+};
+
+// Replaces the directory watcher, so that tests control when events are received.
+// Load with `using` to restore the original watcher at the end of the test.
+export const mockDirectoryWatcher = () => {
+	let listener: OnWatchEventListener = () => {};
+	const watchMock = jest.spyOn(shim.fsDriver(), 'watchDirectory').mockImplementation(async (_path, onEvent) => {
+		listener = onEvent;
+		return { close: async () => {} };
+	});
+
+	return {
+		emit: (type: DirectoryWatchEventType, path: string) => listener({ type, path }),
+		[Symbol.dispose]: () => watchMock.mockRestore(),
+	};
 };
 
 export const setUpFolderMirror = async () => {

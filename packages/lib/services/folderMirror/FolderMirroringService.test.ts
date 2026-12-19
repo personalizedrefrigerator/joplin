@@ -11,7 +11,14 @@ import createFilesFromPathRecord from '../../utils/pathRecord/createFilesFromPat
 import verifyDirectoryMatches from '../../utils/pathRecord/verifyDirectoryMatches';
 import Resource from '../../models/Resource';
 import shim from '../../shim';
-import { waitForNoteChange, waitForTestNoteToBeWritten } from './utils/test-utils';
+import { mockDirectoryWatcher, waitForNoteChange, waitForTestNoteToBeWritten } from './utils/test-utils';
+import { DirectoryWatchEventType } from '../../fs-driver-base';
+
+interface SampleItemIds {
+	folderAId: string;
+	folderBId: string;
+	noteId: string;
+}
 
 let store: Store<AppState>;
 describe('FolderMirroringService', () => {
@@ -734,5 +741,88 @@ describe('FolderMirroringService', () => {
 			title: 'resource-renamed',
 			ocr_text: 'This JS file has OCR text!',
 		});
+	});
+
+	test.each([
+		{
+			label: 'a note is moved twice',
+			changedPath: 'B/Note.md',
+			firstChange: ({ noteId, folderBId }: SampleItemIds) => Note.save({ id: noteId, parent_id: folderBId }),
+			secondChange: ({ noteId, folderAId }: SampleItemIds) => Note.save({ id: noteId, parent_id: folderAId }),
+			expectedNote: { title: 'Note', body: 'Test', parent: 'A' },
+			expectedPath: 'A/Note.md',
+		},
+		{
+			label: 'a note is edited twice',
+			changedPath: 'A/Note.md',
+			firstChange: ({ noteId }: SampleItemIds) => Note.save({ id: noteId, body: 'First' }),
+			secondChange: ({ noteId }: SampleItemIds) => Note.save({ id: noteId, body: 'Second' }),
+			expectedNote: { title: 'Note', body: 'Second', parent: 'A' },
+			expectedPath: 'A/Note.md',
+		},
+		{
+			label: 'a completed to-do is edited twice',
+			changedPath: 'A/Note.md',
+			firstChange: ({ noteId }: SampleItemIds) => Note.save({
+				id: noteId, body: 'First', is_todo: 1, todo_completed: 1234567, todo_due: 2345678, latitude: 12.345, longitude: -1.5,
+			}),
+			secondChange: ({ noteId }: SampleItemIds) => Note.save({ id: noteId, body: 'Second' }),
+			expectedNote: { title: 'Note', body: 'Second', parent: 'A' },
+			expectedPath: 'A/Note.md',
+		},
+		{
+			label: 'a folder is renamed twice',
+			changedPath: 'First/.folder.yml',
+			firstChange: ({ folderAId }: SampleItemIds) => Folder.save({ id: folderAId, title: 'First' }),
+			secondChange: ({ folderAId }: SampleItemIds) => Folder.save({ id: folderAId, title: 'Second' }),
+			expectedNote: { title: 'Note', body: 'Test', parent: 'Second' },
+			expectedPath: 'Second/Note.md',
+		},
+		{
+			label: 'the parent folder of a changed note is renamed',
+			changedPath: 'A/Note.md',
+			firstChange: ({ noteId }: SampleItemIds) => Note.save({ id: noteId, body: 'First' }),
+			secondChange: ({ folderAId }: SampleItemIds) => Folder.save({ id: folderAId, title: 'Renamed' }),
+			expectedNote: { title: 'Note', body: 'First', parent: 'Renamed' },
+			expectedPath: 'Renamed/Note.md',
+		},
+	])('should not undo changes when notified of its own writes: $label', async ({ changedPath, firstChange, secondChange, expectedNote, expectedPath }) => {
+		const tempDir = await createTempDir();
+		const folderAId = (await Folder.save({ title: 'A', parent_id: '' })).id;
+		const folderBId = (await Folder.save({ title: 'B', parent_id: '' })).id;
+		const noteId = (await Note.save({ title: 'Note', body: 'Test', parent_id: folderAId })).id;
+		const ids = { folderAId, folderBId, noteId };
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await firstChange(ids);
+		await mirror.waitForIdle();
+
+		// The watcher reports the first change just before the second change is made
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, changedPath));
+		watcher.emit(DirectoryWatchEventType.Change, join(tempDir, changedPath));
+		await secondChange(ids);
+		await mirror.waitForIdle();
+
+		const note = await Note.load(noteId);
+		const parent = await Folder.load(note.parent_id);
+		expect({ title: note.title, body: note.body, parent: parent.title }).toEqual(expectedNote);
+		expect(await fs.readFile(join(tempDir, expectedPath), 'utf8')).toContain(expectedNote.body);
+	});
+
+	test('should update the database when only the created time changes in a file', async () => {
+		const tempDir = await createTempDir();
+		const note = await Note.save({ title: 'Note', body: 'Test', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const notePath = join(tempDir, 'Note.md');
+		await fs.writeFile(notePath, `---\ntitle: Note\nid: ${note.id}\ncreated: 2020-01-02 03:04:05Z\n---\n\nTest`);
+		watcher.emit(DirectoryWatchEventType.Change, notePath);
+		await mirror.waitForIdle();
+
+		expect((await Note.load(note.id)).user_created_time).toBe(Date.UTC(2020, 0, 2, 3, 4, 5));
 	});
 });
