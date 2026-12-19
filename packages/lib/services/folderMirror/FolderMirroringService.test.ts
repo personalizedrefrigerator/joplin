@@ -868,4 +868,45 @@ describe('FolderMirroringService', () => {
 			expect(await Note.load(id)).toEqual(originalNote);
 		}
 	});
+
+	test('should update links when the link target is renamed before the watcher reports earlier changes', async () => {
+		const tempDir = await createTempDir();
+		const target = await Note.save({ title: 'target', body: '', parent_id: '' });
+		const source = await Note.save({ title: 'source', body: `[link](:/${target.id})`, parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const sourcePath = join(tempDir, 'source.md');
+
+		for (const title of ['renamed 1', 'renamed 2']) {
+			await Note.save({ id: target.id, title });
+			await mirror.waitForIdle();
+			expect(await fs.readFile(sourcePath, 'utf8')).toContain(`[link](./${title}.md)`);
+		}
+
+		// Editing the file should preserve the link
+		await fs.appendFile(sourcePath, ' edited');
+		watcher.emit(DirectoryWatchEventType.Change, sourcePath);
+		await mirror.waitForIdle();
+		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id}) edited`);
+	});
+
+	test('should not undo changes to a note when a note it links to is renamed', async () => {
+		const tempDir = await createTempDir();
+		const target = await Note.save({ title: 'target', body: '', parent_id: '' });
+		const source = await Note.save({ title: 'source', body: `[link](:/${target.id})`, parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const sourcePath = join(tempDir, 'source.md');
+		watcher.emit(DirectoryWatchEventType.Add, sourcePath);
+		await mirror.waitForIdle();
+
+		await Note.save({ id: target.id, title: 'renamed' });
+		await Note.save({ id: source.id, body: `[link](:/${target.id}) edited` });
+		await mirror.waitForIdle();
+
+		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id}) edited`);
+		expect(await fs.readFile(sourcePath, 'utf8')).toContain('[link](./renamed.md) edited');
+	});
 });

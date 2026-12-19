@@ -262,6 +262,9 @@ export default class {
 					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.PathLink, note.body, path),
 				};
 				await shim.fsDriver().writeFile(fullPath, await getNoteMd(toSave), 'utf8');
+
+				// The link tracker needs the links in the remote tree to match those in the file.
+				return toSave;
 			} else if (item.type_ === ModelType.Resource) {
 				if (fullPath.endsWith(resourceMetadataExtension)) {
 					throw new Error('Unsupported path. The .metadata.yml extension is reserved for resource metadata');
@@ -283,6 +286,7 @@ export default class {
 			} else {
 				throw new Error(`Cannot handle item with type ${item.type_}`);
 			}
+			return item;
 		};
 
 		this.modifyRemoteActions_ = {
@@ -317,7 +321,9 @@ export default class {
 		debugLogger.debug('Link tracker item update', updatedItem.title);
 		debugLogger.group();
 		updatedItem = await this.remoteTree_.processItem(null, updatedItem, this.modifyRemoteActions_);
-		await this.localTree_.processItem(null, updatedItem, this.modifyLocalActions_);
+		// Don't modify the local tree: Links in the database use IDs, so only the file needs to be updated. Saving
+		// the note here could undo newer changes in the database.
+		await this.localTree_.processItem(null, updatedItem, noOpActionListeners);
 		debugLogger.groupEnd();
 	};
 

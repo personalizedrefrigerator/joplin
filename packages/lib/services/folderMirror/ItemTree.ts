@@ -33,7 +33,9 @@ interface MoveActionListener {
 }
 
 interface UpdateActionListener {
-	onUpdate(event: AddOrUpdateEvent): Promise<void>;
+	// Applies the update to the database or filesystem. If the saved item is different (e.g. its links
+	// were converted to paths), the updated item can be returned to store it in the tree.
+	onUpdate(event: AddOrUpdateEvent): Promise<FolderItem|void>;
 }
 
 interface DeleteActionListener {
@@ -295,7 +297,7 @@ export default class ItemTree {
 		return Promise.all(promises).then(() => {});
 	}
 
-	public updateAtPath(path: string, newItem: FolderItem, listeners: UpdateActionListener) {
+	public async updateAtPath(path: string, newItem: FolderItem, listeners: UpdateActionListener) {
 		path = normalize(path);
 		const existingItem = this.getAtPath(path);
 		newItem = { ...existingItem, ...newItem };
@@ -311,7 +313,12 @@ export default class ItemTree {
 		this.linkTracker?.onItemUpdate(newItem);
 		this.checkRep_();
 
-		return listeners.onUpdate({ path, item: newItem });
+		const updatedItem = await listeners.onUpdate({ path, item: newItem });
+		if (updatedItem) {
+			this.pathToItem_.set(path, updatedItem);
+			this.linkTracker?.onItemUpdate(updatedItem);
+			this.checkRep_();
+		}
 	}
 
 	public async optimizeItemPath(item: FolderItem, listeners: ActionListeners) {
