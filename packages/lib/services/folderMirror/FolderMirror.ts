@@ -74,6 +74,8 @@ export default class {
 	private actionQueue_: AsyncActionQueue<ActionQueueEvent>;
 	private fullSyncEndListeners_: ((error: unknown)=> void)[] = [];
 	private remoteLinkTracker_: LinkTracker;
+	// Resource ID -> the hash of the resource's file in the mirrored directory, when last read or written.
+	private resourceFileHashes_: Map<string, string> = new Map();
 
 	private createUuid_: ()=> string = () => uuid.create();
 
@@ -149,27 +151,32 @@ export default class {
 
 				let localPath = Resource.fullPath(toSave);
 				const remotePath = join(this.baseFilePath, event.path);
-				let changed = true;
+				const remoteHash = await shim.fsDriver().md5File(remotePath);
+				let shouldCopyContent = true;
 				if (!isNew && await shim.fsDriver().exists(localPath)) {
-					const localSum = await shim.fsDriver().md5File(localPath);
-					const remoteSum = await shim.fsDriver().md5File(remotePath);
-					changed = (remoteSum !== localSum);
+					const localHash = await shim.fsDriver().md5File(localPath);
+					// If only the local file has changed, it's newer than the remote file.
+					const remoteChanged = remoteHash !== this.resourceFileHashes_.get(item.id);
+					shouldCopyContent = remoteChanged && remoteHash !== localHash;
 				}
 
-				// The file has also been changed.
-				if (changed) {
+				if (shouldCopyContent) {
 					toSave.blob_updated_time = item.updated_time;
+				} else {
+					// The time in the database may be newer
+					delete toSave.blob_updated_time;
 				}
 
 				result = await Resource.save(toSave, { isNew }) as ResourceItem;
 
-				if (changed) {
+				if (shouldCopyContent) {
 					// localPath may have been set incorrectly if toSave was a new item.
 					localPath = Resource.fullPath(result);
 					debugLogger.debug('copy changed resource', remotePath, '->', localPath, 'item', result);
 
 					await shim.fsDriver().copy(remotePath, localPath);
 				}
+				this.resourceFileHashes_.set(result.id, remoteHash);
 
 				// Fill properties that don't exist in the database (but are present for
 				// compatibility).
@@ -260,7 +267,10 @@ export default class {
 				if (!await shim.fsDriver().exists(internalSourcePath)) {
 					logger.warn(`Unable to copy resource from internal for item ${item.id}.`);
 				} else {
+					const hash = await shim.fsDriver().md5File(internalSourcePath);
 					await shim.fsDriver().copy(internalSourcePath, fullPath);
+					// Only update the hash after copying: If copying fails, the file still has its old content.
+					this.resourceFileHashes_.set(item.id, hash);
 				}
 			} else {
 				throw new Error(`Cannot handle item with type ${item.type_}`);
@@ -565,15 +575,18 @@ export default class {
 	};
 
 	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
-	private matchesRemoteTree_(path: string, item: FolderItem) {
+	private async matchesRemoteTree_(path: string, item: FolderItem) {
 		if (!item.id || !this.remoteTree_.hasPath(path)) return false;
 
 		const knownItem = this.remoteTree_.getAtPath(path);
-		// TODO: Also handle resources. This requires checking whether the resource's file has changed.
-		if (knownItem.type_ === ModelType.Resource) return false;
+		if (isResourceItem(item)) {
+			const hash = await shim.fsDriver().md5File(join(this.baseFilePath, path));
+			if (hash !== this.resourceFileHashes_.get(item.id)) return false;
+		}
 
+		// These fields don't come from the file's content.
+		const ignoredFields = ['parent_id', 'updated_time', 'deleted_time', 'mime', 'filename', 'file_extension'];
 		// Only fields present in the file can change the database.
-		const ignoredFields = ['parent_id', 'updated_time', 'deleted_time'];
 		const fields = Object.keys(item).filter(key => !ignoredFields.includes(key));
 		return fieldsMatch(this.withIdLinks_(path, knownItem), this.withIdLinks_(path, item), fields);
 	}
@@ -602,7 +615,7 @@ export default class {
 
 			// Watcher events are also sent for files written by the mirror. By the time such an event is handled,
 			// the database may have newer changes, which must not be replaced with the file's content.
-			if (this.matchesRemoteTree_(path, item)) {
+			if (await this.matchesRemoteTree_(path, item)) {
 				await this.updateRemoteTreeLinks_(path, item);
 				return;
 			}
@@ -688,7 +701,7 @@ export default class {
 					}
 
 					// Avoid replacing newer changes in the database (see handleFileAdd)
-					if (this.matchesRemoteTree_(path, item)) {
+					if (await this.matchesRemoteTree_(path, item)) {
 						await this.updateRemoteTreeLinks_(path, item);
 						return;
 					}

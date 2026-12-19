@@ -971,4 +971,48 @@ describe('FolderMirroringService', () => {
 
 		expect(await Note.load(id)).toMatchObject({ body: 'Test edited', todo_completed: completedTime });
 	});
+
+	test.each([
+		{
+			label: 'the resource file was written by the mirror',
+			changedPath: 'resources/resource.txt',
+			newMetadataTitle: 'resource',
+		},
+		{
+			label: 'the metadata file was written by the mirror',
+			changedPath: 'resources/resource.txt.metadata.yml',
+			newMetadataTitle: 'resource',
+		},
+		{
+			label: 'the title was changed in the metadata file',
+			changedPath: 'resources/resource.txt.metadata.yml',
+			newMetadataTitle: 'New title',
+		},
+	])('should not undo changes to the content of a resource when $label', async ({ changedPath, newMetadataTitle }) => {
+		const tempDir = await createTempDir();
+		const sourcePath = join(await createTempDir(), 'resource.txt');
+		const updateContent = async (id: string, content: string) => {
+			await fs.writeFile(sourcePath, content);
+			await Resource.updateResourceBlobContent(id, sourcePath);
+		};
+
+		await fs.writeFile(sourcePath, 'Original');
+		const { id } = await shim.createResourceFromPath(sourcePath, { title: 'resource' });
+		await Note.save({ title: 'Note', body: `[resource](:/${id})`, parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		await updateContent(id, 'First');
+		await mirror.waitForIdle();
+
+		await fs.writeFile(join(tempDir, 'resources/resource.txt.metadata.yml'), `title: ${newMetadataTitle}\nid: ${id}\n`);
+		watcher.emit(DirectoryWatchEventType.Change, join(tempDir, changedPath));
+		await updateContent(id, 'Second');
+		await mirror.waitForIdle();
+
+		const resource = await Resource.load(id);
+		expect(resource.title).toBe(newMetadataTitle);
+		expect(await fs.readFile(Resource.fullPath(resource), 'utf8')).toBe('Second');
+		expect(await fs.readFile(join(tempDir, 'resources/resource.txt'), 'utf8')).toBe('Second');
+	});
 });
