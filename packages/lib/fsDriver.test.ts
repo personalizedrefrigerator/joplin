@@ -1,7 +1,9 @@
 import { join } from 'path';
+import { mkdir, writeFile } from 'fs-extra';
+import { DirectoryWatchEvent, DirectoryWatchEventType } from './fs-driver-base';
 import FsDriverNode from './fs-driver-node';
 import shim from './shim';
-import { expectThrow, supportDir } from './testing/test-utils';
+import { createTempDir, expectThrow, supportDir } from './testing/test-utils';
 
 const windowsPartitionLetter = __filename[0];
 
@@ -49,5 +51,29 @@ describe('fsDriver', () => {
 		expect(
 			await shim.fsDriver().findUniqueFilename(folderPath, [folderPath], true),
 		).toBe(join(supportDir, 'parent.with.dot', 'folder_-1'));
+	});
+
+	it.each([
+		'directory',
+		'directory (with) [glob] {characters}',
+	])('should watch for new files in %j', async (directoryName) => {
+		const directory = join(await createTempDir(), directoryName);
+		await mkdir(directory);
+
+		let onNewFile: (event: DirectoryWatchEvent)=> void;
+		const newFileEvent = new Promise<DirectoryWatchEvent>(resolve => {
+			onNewFile = resolve;
+		});
+		const watcher = await new FsDriverNode().watchDirectory(directory, event => {
+			if (event.path !== directory) onNewFile(event);
+		});
+
+		try {
+			const filePath = join(directory, 'test.md');
+			await writeFile(filePath, 'test');
+			expect(await newFileEvent).toEqual({ type: DirectoryWatchEventType.Add, path: filePath });
+		} finally {
+			await watcher.close();
+		}
 	});
 });

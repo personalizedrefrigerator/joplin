@@ -196,7 +196,10 @@ export default class FsDriverNode extends FsDriverBase {
 	}
 
 	public override async watchDirectory(path: string, onEventHandler: OnWatchEventListener) {
-		const watcher = chokidar.watch(path, { persistent: false });
+		const watcher = chokidar.watch(path, {
+			// The path may contain glob characters, such as "(" or "[".
+			disableGlobbing: true,
+		});
 		watcher.on('change', path => {
 			onEventHandler({ type: DirectoryWatchEventType.Change, path });
 		});
