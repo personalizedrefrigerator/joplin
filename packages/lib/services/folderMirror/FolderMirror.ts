@@ -21,6 +21,7 @@ import Resource from '../../models/Resource';
 import { itemDiffFields, resourceMetadataExtension, resourcesDirId, resourcesDirItem, resourcesDirName } from './constants';
 import resourceToMetadataYml from './utils/resourceToMetadataYml';
 import Logger from '@joplin/utils/Logger';
+import fieldsMatch from './utils/fieldsMatch';
 import keysMatch from './utils/keysMatch';
 import mergeTrees from './utils/mergeTrees';
 import { normalizeLineEndings } from '../../string-utils';
@@ -42,25 +43,6 @@ const getNoteMd = async (note: NoteEntity) => {
 	delete toSave.created_time;
 
 	return serialize(toSave, tagTitles, { includeId: true, replaceResourceLinks: false });
-};
-
-// Converts a field to the precision with which it's stored in a file, so that it can be compared.
-const normalizeFieldForComparison = (key: string, value: unknown) => {
-	switch (key) {
-	case 'todo_completed':
-		// The completion time isn't loaded from files
-		return !!value;
-	case 'todo_due':
-	case 'user_created_time':
-	case 'user_updated_time':
-		return Math.floor(Number(value || 0) / 1000);
-	case 'latitude':
-	case 'longitude':
-	case 'altitude':
-		return Number(value || 0);
-	default:
-		return value || '';
-	}
 };
 
 // Both trees use LF line endings. Otherwise, notes that use CRLF would never match their mirrored files.
@@ -504,7 +486,7 @@ export default class {
 		}
 		debugLogger.debug('built remote tree', generatedIds.length, 'new IDs');
 
-		await mergeTrees(this.localTree_, this.remoteTree_, this.modifyLocalActions_, this.modifyRemoteActions_);
+		await mergeTrees(this.localTree_, this.remoteTree_, this.modifyLocalActions_, this.modifyRemoteActions_, this.withIdLinks_);
 
 		debugLogger.groupEnd();
 	}
@@ -582,6 +564,12 @@ export default class {
 		await this.remoteTree_.deleteItemAtId(id, this.modifyRemoteActions_);
 	}
 
+	private withIdLinks_ = (path: string, item: FolderItem): FolderItem => {
+		if (item.type_ !== ModelType.Note) return item;
+		const body = (item as NoteEntity).body ?? '';
+		return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, body, path) };
+	};
+
 	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
 	private matchesRemoteTree_(path: string, item: FolderItem) {
 		if (!item.id || !this.remoteTree_.hasPath(path)) return false;
@@ -590,20 +578,10 @@ export default class {
 		// TODO: Also handle resources. This requires checking whether the resource's file has changed.
 		if (knownItem.type_ === ModelType.Resource) return false;
 
-		const toComparable = (item: FolderItem): Record<string, unknown> => {
-			if (item.type_ !== ModelType.Note) return { ...item };
-			const body = (item as NoteEntity).body ?? '';
-			return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, body, path) };
-		};
-		const before = toComparable(knownItem);
-		const after = toComparable(item);
-
 		// Only fields present in the file can change the database.
 		const ignoredFields = ['parent_id', 'updated_time', 'deleted_time'];
-		return Object.keys(after).every(key => {
-			return ignoredFields.includes(key)
-				|| normalizeFieldForComparison(key, before[key]) === normalizeFieldForComparison(key, after[key]);
-		});
+		const fields = Object.keys(item).filter(key => !ignoredFields.includes(key));
+		return fieldsMatch(this.withIdLinks_(path, knownItem), this.withIdLinks_(path, item), fields);
 	}
 
 	// The link tracker needs the links in the remote tree to match those in the file.

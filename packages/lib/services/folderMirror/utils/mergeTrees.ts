@@ -1,12 +1,17 @@
 import { dirname } from 'path';
 import { itemDiffFields } from '../constants';
-import keysMatch from './keysMatch';
+import fieldsMatch from './fieldsMatch';
 import debugLogger from './debugLogger';
+import { FolderItem } from '../types';
 import ItemTree, { ActionListeners, noOpActionListeners } from '../ItemTree';
 import { ModelType } from '../../../BaseModel';
 import BaseItem from '../../../models/BaseItem';
 
-const mergeTrees = async (localTree: ItemTree, remoteTree: ItemTree, modifyLocal: ActionListeners, modifyRemote: ActionListeners) => {
+type WithIdLinks = (path: string, item: FolderItem)=> FolderItem;
+
+const mergeTrees = async (
+	localTree: ItemTree, remoteTree: ItemTree, modifyLocal: ActionListeners, modifyRemote: ActionListeners, withIdLinks: WithIdLinks,
+) => {
 	const handledIds = new Set<string>();
 	for (const [localPath, localItem] of localTree.items()) {
 		if (handledIds.has(localItem.id)) continue;
@@ -17,7 +22,9 @@ const mergeTrees = async (localTree: ItemTree, remoteTree: ItemTree, modifyLocal
 			const remoteItem = remoteTree.getAtId(id);
 			const remotePath = remoteTree.pathFromId(id);
 
-			if (!keysMatch(localItem, remoteItem, itemDiffFields)) {
+			// TODO: Detect unchanged resources. This requires checking whether the resource's file has changed.
+			const isResource = localItem.type_ === ModelType.Resource;
+			if (isResource || !fieldsMatch(localItem, withIdLinks(remotePath, remoteItem), itemDiffFields)) {
 				if (localItem.updated_time > remoteItem.updated_time) {
 					await remoteTree.updateAtPath(remotePath, localItem, modifyRemote);
 				} else {

@@ -664,6 +664,36 @@ describe('FolderMirror.fullSync', () => {
 	// 	;
 	// });
 
+	test('should not save unchanged items', async () => {
+		const folder = await Folder.save({ title: 'folder', parent_id: '' });
+		const target = await Note.save({ title: 'target', body: '', parent_id: folder.id });
+		const source = await Note.save({
+			title: 'source', body: `[link](:/${target.id})`, parent_id: folder.id, is_todo: 1, todo_completed: 1234567,
+		});
+		const loadItems = async () => [await Folder.load(folder.id), await Note.load(target.id), await Note.load(source.id)];
+		const originalItems = await loadItems();
+
+		const mirror = new FolderMirror(await createTempDir(), '');
+		// The first sync writes the items to files. The second compares them.
+		await mirror.fullSync();
+		await mirror.fullSync();
+
+		expect(await loadItems()).toEqual(originalItems);
+	});
+
+	test('should convert path links in the database when the link target exists', async () => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, { 'a.md': 'Test' });
+		const source = await Note.save({ title: 'b', body: '[link](./a.md)', parent_id: '' });
+
+		const mirror = new FolderMirror(tempDir, '');
+		await mirror.fullSync();
+		await mirror.fullSync();
+
+		const target = await Note.loadByTitle('a');
+		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id})`);
+	});
+
 	// TODO: test notes with duplicate names
 	// TODO: test folder with duplicate names
 
