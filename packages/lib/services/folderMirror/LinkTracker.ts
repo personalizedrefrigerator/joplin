@@ -11,7 +11,7 @@ export enum LinkType {
 }
 
 export type LinkTrackerWrapper = {
-	onItemUpdate(item: FolderItem): void;
+	onItemUpdate(item: FolderItem): Promise<void>;
 	onItemMove(item: FolderItem, fromPath: string, toPath: string): Promise<void>;
 	reset(): void;
 	setTree(tree: ItemTree): void;
@@ -91,6 +91,7 @@ type LinkSourceId = string;
 type LinkTargetId = string;
 
 type OnNoteUpdateCallback = (note: NoteEntity)=> Promise<void>;
+type OnLinkResolvedCallback = (sourceId: LinkSourceId)=> Promise<void>;
 
 export default class LinkTracker {
 	// We can have both resolved and unresolved links.
@@ -108,6 +109,8 @@ export default class LinkTracker {
 
 	public constructor(
 		private onNoteUpdate: OnNoteUpdateCallback,
+		// Called when the target of a previously-unresolved link is added.
+		private onLinkResolved: OnLinkResolvedCallback,
 	) {
 	}
 
@@ -141,7 +144,7 @@ export default class LinkTracker {
 		return null;
 	}
 
-	public onItemUpdate(linkType: LinkType, item: FolderItem) {
+	public async onItemUpdate(linkType: LinkType, item: FolderItem) {
 		const isNote = item.type_ === ModelType.Note;
 		const isResource = item.type_ === ModelType.Resource;
 		if (!isNote && !isResource) return;
@@ -183,6 +186,7 @@ export default class LinkTracker {
 			}
 		}
 
+		const resolvedSourceIds = new Set<LinkSourceId>();
 		for (const [link, sourceIds] of this.unresolvedLinkToSourceId_.entries()) {
 			if (link === `:/${item.id}` || link === itemPath) {
 				debugLogger.debug('resolve', link);
@@ -194,10 +198,15 @@ export default class LinkTracker {
 				}
 				for (const id of sourceIds) {
 					this.linkTargetIdToSource_.get(targetId).add(id);
+					resolvedSourceIds.add(id);
 				}
 			} else {
 				debugLogger.debug('Still can\'t resolve ', link);
 			}
+		}
+
+		for (const id of resolvedSourceIds) {
+			await this.onLinkResolved(id);
 		}
 		debugLogger.groupEnd();
 	}

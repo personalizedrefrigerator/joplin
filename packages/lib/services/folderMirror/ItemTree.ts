@@ -180,7 +180,7 @@ export default class ItemTree {
 		this.pathToItem_.set(path, item);
 		this.idToPath_.set(item.id, path);
 
-		this.linkTracker?.onItemUpdate(item);
+		await this.linkTracker?.onItemUpdate(item);
 		this.checkRep_();
 
 		return item;
@@ -310,13 +310,13 @@ export default class ItemTree {
 
 		newItem.updated_time = time.unixMs();
 		this.pathToItem_.set(path, newItem);
-		this.linkTracker?.onItemUpdate(newItem);
+		await this.linkTracker?.onItemUpdate(newItem);
 		this.checkRep_();
 
 		const updatedItem = await listeners.onUpdate({ path, item: newItem });
 		if (updatedItem) {
 			this.pathToItem_.set(path, updatedItem);
-			this.linkTracker?.onItemUpdate(updatedItem);
+			await this.linkTracker?.onItemUpdate(updatedItem);
 			this.checkRep_();
 		}
 	}

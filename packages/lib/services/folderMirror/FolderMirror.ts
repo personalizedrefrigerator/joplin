@@ -102,7 +102,7 @@ export default class {
 
 		const baseItem = { id: this.baseFolderId, type_: ModelType.Folder };
 
-		this.remoteLinkTracker_ = new LinkTracker(this.onLinkTrackerItemUpdate_);
+		this.remoteLinkTracker_ = new LinkTracker(this.onLinkTrackerItemUpdate_, this.onLinkResolved_);
 		this.localTree_ = new ItemTree(baseItem);
 		this.remoteTree_ = new ItemTree(baseItem, this.remoteLinkTracker_.toEventHandlers(LinkType.PathLink));
 
@@ -325,6 +325,20 @@ export default class {
 		// the note here could undo newer changes in the database.
 		await this.localTree_.processItem(null, updatedItem, noOpActionListeners);
 		debugLogger.groupEnd();
+	};
+
+	private onLinkResolved_ = async (sourceId: string) => {
+		if (!this.remoteTree_.hasId(sourceId)) return;
+
+		// Using the database directly here helps make race conditions less likely (and preserves the original :/uuid link
+		// format). The localTree_ can lag briefly (>=100ms) behind the database content.
+		const note: NoteEntity = await Note.load(sourceId, { fields: ['id', 'body'] });
+		if (!note) return;
+
+		const body = this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, note.body, this.remoteTree_.pathFromId(sourceId));
+		if (body !== note.body) {
+			await Note.save({ id: note.id, body });
+		}
 	};
 
 	public onLocalItemDelete(id: string) {
@@ -569,7 +583,6 @@ export default class {
 	}
 
 	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
-	// TODO: This is also true if a link in an unchanged note can now be resolved, but is still unresolved in the database.
 	private matchesRemoteTree_(path: string, item: FolderItem) {
 		if (!item.id || !this.remoteTree_.hasPath(path)) return false;
 

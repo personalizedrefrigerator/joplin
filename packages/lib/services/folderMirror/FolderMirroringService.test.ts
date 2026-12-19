@@ -930,4 +930,29 @@ describe('FolderMirroringService', () => {
 		expect(await fs.pathExists(join(tempDir, 'Updated', 'Note.md'))).toBe(true);
 		expect(await fs.pathExists(join(tempDir, 'Original'))).toBe(false);
 	});
+
+	test.each([
+		{ targetType: 'note', targetPath: 'target.md', loadTarget: () => Note.loadByTitle('target') },
+		{ targetType: 'resource', targetPath: 'resources/target.txt', loadTarget: () => Resource.loadByTitle('target') },
+	])('should update links in the database when a missing link target is added ($targetType)', async ({ targetPath, loadTarget }) => {
+		const tempDir = await createTempDir();
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const sourcePath = join(tempDir, 'source.md');
+		await fs.writeFile(sourcePath, `[link](./${targetPath})`);
+		watcher.emit(DirectoryWatchEventType.Add, sourcePath);
+		await mirror.waitForIdle();
+		const source = await Note.loadByTitle('source');
+
+		await fs.outputFile(join(tempDir, targetPath), 'test');
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, targetPath));
+		// Changes made before the event is handled should be preserved
+		await Note.save({ id: source.id, body: `${source.body} edited` });
+		await mirror.waitForIdle();
+
+		const target = await loadTarget();
+		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id}) edited`);
+		expect(await fs.readFile(sourcePath, 'utf8')).toContain(`[link](./${targetPath}) edited`);
+	});
 });
