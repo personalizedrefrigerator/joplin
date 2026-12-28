@@ -15,4 +15,5 @@ export const resourcesDirItem: FolderItem = {
 };
 
 // These fields will be compared to determine whether an item has changed with respect to a remote item.
+// If only other fields change in Joplin, the item isn't updated in the trees, so the trees can have old values for those fields.
 export const itemDiffFields: ((keyof NoteEntity)|(keyof FolderEntity)|(keyof ResourceEntity))[] = ['title', 'body', 'icon', 'blob_updated_time', 'is_todo', 'todo_completed'];

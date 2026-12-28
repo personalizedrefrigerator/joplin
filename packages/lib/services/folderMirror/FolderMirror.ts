@@ -50,6 +50,16 @@ const withNormalizedBody = (note: NoteEntity): NoteEntity => {
 	return { ...note, body: normalizeLineEndings(note.body ?? '') };
 };
 
+// Use before saving to the database: The trees can have old values for fields not in itemDiffFields. Saving these values
+// could undo changes made in Joplin, so they're only included if they differ from previousItem (i.e. were changed in the file).
+const pickFieldsToSave = <T extends FolderItem> (item: T, previousItem: FolderItem) => {
+	const alwaysIncluded: string[] = ['id', 'type_', 'parent_id', 'deleted_time', ...itemDiffFields];
+	const entries = Object.entries(item).filter(([key]) => {
+		return alwaysIncluded.includes(key) || !fieldsMatch(previousItem, item, [key]);
+	});
+	return Object.fromEntries(entries) as Partial<T>;
+};
+
 enum FolderMirrorEventType {
 	FullSync = 'fullSync',
 	WatcherEvent = 'watcherEvent',
@@ -110,7 +120,7 @@ export default class {
 			}
 		});
 
-		const onLocalAddOrUpdate = async (event: AddOrUpdateEvent, isNew: boolean) => {
+		const onLocalAddOrUpdate = async (event: AddOrUpdateEvent, isNew: boolean, previousItem: FolderItem) => {
 			let item = event.item;
 
 			// Don't save virtual items.
@@ -131,10 +141,10 @@ export default class {
 
 			let result;
 			if (isFolderItem(item)) {
-				result = await Folder.save(item, { isNew });
+				result = await Folder.save(pickFieldsToSave(item, previousItem), { isNew });
 			} else if (isNoteItem(item)) {
 				const toSave = {
-					...item,
+					...pickFieldsToSave(item, previousItem),
 					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body, event.path),
 				};
 				result = await Note.save(toSave, { isNew });
@@ -143,13 +153,13 @@ export default class {
 					logger.warn('Attempting to save a metadata file as a new local file. This is probably a mistake. Path:', event.path);
 				}
 
-				const toSave = { ...item };
+				const toSave = pickFieldsToSave(item, previousItem);
 
 				// Remove filled properties
 				delete toSave.parent_id;
 				delete toSave.deleted_time;
 
-				let localPath = Resource.fullPath(toSave);
+				const localPath = Resource.fullPath(item);
 				const remotePath = join(this.baseFilePath, event.path);
 				const remoteHash = await shim.fsDriver().md5File(remotePath);
 				let shouldCopyContent = true;
@@ -170,8 +180,6 @@ export default class {
 				result = await Resource.save(toSave, { isNew }) as ResourceItem;
 
 				if (shouldCopyContent) {
-					// localPath may have been set incorrectly if toSave was a new item.
-					localPath = Resource.fullPath(result);
 					debugLogger.debug('copy changed resource', remotePath, '->', localPath, 'item', result);
 
 					await shim.fsDriver().copy(remotePath, localPath);
@@ -196,11 +204,12 @@ export default class {
 				const item = event.item;
 				const isNew = !item.id || !await BaseItem.loadItemById(item.id, { fields: ['id'] });
 				debugLogger.debug('onAdd', item.title, isNew ? '[new]' : '[update]');
-				return onLocalAddOrUpdate(event, isNew);
+				// There's no previous item in the tree. Comparing with {} prevents empty fields from replacing values in the database.
+				return onLocalAddOrUpdate(event, isNew, {});
 			},
 			onUpdate: async (event) => {
 				debugLogger.debug('onUpdate', event.item.title);
-				const result = await onLocalAddOrUpdate(event, false);
+				const result = await onLocalAddOrUpdate(event, false, event.previousItem);
 
 				if (isResourceItem(event.item)) {
 					if (!isResourceItem(result)) {
@@ -233,10 +242,12 @@ export default class {
 				debugLogger.debug('onMove', movedItem.title);
 				if (movedItem.virtual) return;
 
+				// Only save what a move can change. The tree may have old values for other fields.
+				const toSave = { id: movedItem.id, parent_id: movedItem.parent_id, deleted_time: 0 };
 				if (movedItem.type_ === ModelType.Folder) {
-					await Folder.save({ ...movedItem });
+					await Folder.save(toSave);
 				} else if (movedItem.type_ === ModelType.Note) {
-					await Note.save({ ...movedItem });
+					await Note.save(toSave);
 				} else if (movedItem.type_ === ModelType.Resource) {
 					// No action needed -- resources don't have a parent ID.
 				}

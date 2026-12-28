@@ -62,6 +62,16 @@ export const mockDirectoryWatcher = () => {
 	};
 };
 
+// Allows testing changes made between when an item is saved and when the mirror handles the save.
+export const mockNextSave = (model: typeof BaseItem, onSaved: ()=> Promise<void>) => {
+	const originalSave = model.save.bind(model);
+	return jest.spyOn(model, 'save').mockImplementationOnce(async (item, options) => {
+		const result = await originalSave(item, options);
+		await onSaved();
+		return result;
+	});
+};
+
 export const setUpFolderMirror = async () => {
 	await setupDatabaseAndSynchronizer(1);
 	await switchClient(1);

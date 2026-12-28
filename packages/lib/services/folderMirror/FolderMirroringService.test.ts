@@ -11,7 +11,7 @@ import createFilesFromPathRecord from '../../utils/pathRecord/createFilesFromPat
 import verifyDirectoryMatches from '../../utils/pathRecord/verifyDirectoryMatches';
 import Resource from '../../models/Resource';
 import shim from '../../shim';
-import { mockDirectoryWatcher, waitForNoteChange, waitForTestNoteToBeWritten } from './utils/test-utils';
+import { mockDirectoryWatcher, mockNextSave, waitForNoteChange, waitForTestNoteToBeWritten } from './utils/test-utils';
 import { DirectoryWatchEventType } from '../../fs-driver-base';
 
 interface SampleItemIds {
@@ -1077,12 +1077,7 @@ describe('FolderMirroringService', () => {
 		const metadataPath = `${resourcePath}.metadata.yml`;
 		const writeTitle = (title: string) => fs.writeFile(metadataPath, `title: ${title}\nid: ${id}\n`);
 
-		const originalSave = Resource.save.bind(Resource);
-		const saveMock = jest.spyOn(Resource, 'save').mockImplementationOnce(async (resource, options) => {
-			const result = await originalSave(resource, options);
-			await writeTitle('Second');
-			return result;
-		});
+		const saveMock = mockNextSave(Resource, () => writeTitle('Second'));
 		await writeTitle('First');
 		watcher.emit(DirectoryWatchEventType.Change, metadataPath);
 		await mirror.waitForIdle();
@@ -1095,23 +1090,62 @@ describe('FolderMirroringService', () => {
 		expect(await fs.readFile(metadataPath, 'utf8')).toContain('title: Second');
 	});
 
-	test('should not undo changes to fields that are not mirrored when a file is edited', async () => {
+	test.each([
+		{ action: 'edited', newParent: 'A', firstChange: 'file' },
+		{ action: 'edited', newParent: 'A', firstChange: 'database' },
+		{ action: 'moved', newParent: 'B', firstChange: 'file' },
+		{ action: 'moved', newParent: 'B', firstChange: 'database' },
+	])('should not undo changes made in Joplin to fields missing from a file when the file is $action (previous change: $firstChange)', async ({ newParent, firstChange }) => {
 		const tempDir = await createTempDir();
-		const { id } = await Note.save({ title: 'Note', body: 'Test', parent_id: '' });
+		const folderA = await Folder.save({ title: 'A', parent_id: '' });
+		await Folder.save({ title: 'B', parent_id: '' });
+		const { id } = await Note.save({ title: 'Note', body: 'Test', is_todo: 1, parent_id: folderA.id });
 
 		using watcher = mockDirectoryWatcher();
 		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
-		const notePath = join(tempDir, 'Note.md');
-		const appendToFile = async (content: string) => {
-			await fs.appendFile(notePath, content);
-			watcher.emit(DirectoryWatchEventType.Change, notePath);
-			await mirror.waitForIdle();
-		};
+		const originalPath = join(tempDir, 'A', 'Note.md');
+		if (firstChange === 'file') {
+			await fs.appendFile(originalPath, ' 1');
+			watcher.emit(DirectoryWatchEventType.Change, originalPath);
+		} else {
+			await Note.save({ id, body: 'Test 1' });
+		}
+		await mirror.waitForIdle();
 
-		await appendToFile(' 1');
-		await Note.save({ id, order: 1234 });
-		await appendToFile(' 2');
+		const joplinChanges = { order: 1234, source_url: 'https://example.com/', todo_due: Date.UTC(2030, 1, 2) };
+		await Note.save({ id, ...joplinChanges });
+		await mirror.waitForIdle();
 
-		expect(await Note.load(id)).toMatchObject({ body: 'Test 1 2', order: 1234 });
+		const newPath = join(tempDir, newParent, 'Note.md');
+		await fs.rename(originalPath, newPath);
+		await fs.appendFile(newPath, ' 2');
+		watcher.emit(DirectoryWatchEventType.Add, newPath);
+		await mirror.waitForIdle();
+
+		const note = await Note.load(id);
+		expect(note).toMatchObject({ ...joplinChanges, body: 'Test 1 2' });
+		expect((await Folder.load(note.parent_id)).title).toBe(newParent);
+	});
+
+	test('should not undo a change to the file of a completed to-do made just after an earlier change is saved to the database', async () => {
+		const tempDir = await createTempDir();
+		// Files store completion times without milliseconds
+		const completedTime = Date.UTC(2020, 1, 2, 3, 4, 5, 678);
+		const { id } = await Note.save({ title: 'Task', body: 'Test', is_todo: 1, todo_completed: completedTime, parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const notePath = join(tempDir, 'Task.md');
+
+		const saveMock = mockNextSave(Note, () => fs.appendFile(notePath, ' 2'));
+		await fs.appendFile(notePath, ' 1');
+		watcher.emit(DirectoryWatchEventType.Change, notePath);
+		await mirror.waitForIdle();
+		saveMock.mockRestore();
+
+		watcher.emit(DirectoryWatchEventType.Change, notePath);
+		await mirror.waitForIdle();
+
+		expect((await Note.load(id)).body).toBe('Test 1 2');
 	});
 });

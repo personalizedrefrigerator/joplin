@@ -12,6 +12,10 @@ export interface AddOrUpdateEvent {
 	item: FolderItem;
 }
 
+export interface UpdateEvent extends AddOrUpdateEvent {
+	previousItem: FolderItem;
+}
+
 export interface MoveEvent {
 	fromPath: string;
 	toPath: string;
@@ -34,7 +38,7 @@ interface MoveActionListener {
 interface UpdateActionListener {
 	// Applies the update to the database or filesystem. If the saved item is different (e.g. its links
 	// were converted to paths), the updated item can be returned to store it in the tree.
-	onUpdate(event: AddOrUpdateEvent): Promise<FolderItem|void>;
+	onUpdate(event: UpdateEvent): Promise<FolderItem|void>;
 }
 
 interface DeleteActionListener {
@@ -311,7 +315,7 @@ export default class ItemTree {
 		await this.linkTracker?.onItemUpdate(newItem);
 		this.checkRep_();
 
-		const updatedItem = await listeners.onUpdate({ path, item: newItem });
+		const updatedItem = await listeners.onUpdate({ path, item: newItem, previousItem: existingItem });
 		if (updatedItem) {
 			this.pathToItem_.set(path, updatedItem);
 			await this.linkTracker?.onItemUpdate(updatedItem);
