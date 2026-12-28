@@ -20,6 +20,17 @@ interface SampleItemIds {
 	noteId: string;
 }
 
+const mirrorTestResource = async () => {
+	const tempDir = await createTempDir();
+	const sourcePath = join(await createTempDir(), 'resource.txt');
+	await fs.writeFile(sourcePath, 'Original');
+	const { id } = await shim.createResourceFromPath(sourcePath, { title: 'resource' });
+	await Note.save({ title: 'Note', body: `[resource](:/${id})`, parent_id: '' });
+
+	const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+	return { id, tempDir, mirror, resourcePath: join(tempDir, 'resources', 'resource.txt') };
+};
+
 let store: Store<AppState>;
 describe('FolderMirroringService', () => {
 
@@ -1014,5 +1025,93 @@ describe('FolderMirroringService', () => {
 		expect(resource.title).toBe(newMetadataTitle);
 		expect(await fs.readFile(Resource.fullPath(resource), 'utf8')).toBe('Second');
 		expect(await fs.readFile(join(tempDir, 'resources/resource.txt'), 'utf8')).toBe('Second');
+	});
+
+	test.each([
+		{
+			label: 'the file changes again',
+			secondChange: (_id: string, resourcePath: string) => fs.writeFile(resourcePath, 'Second'),
+			expected: { title: 'resource', content: 'Second' },
+		},
+		{
+			label: 'the metadata file changes',
+			secondChange: (id: string, resourcePath: string) => fs.writeFile(`${resourcePath}.metadata.yml`, `title: Renamed\nid: ${id}\n`),
+			expected: { title: 'Renamed', content: 'First' },
+		},
+		{
+			label: 'the file changes again and the title changes in Joplin',
+			secondChange: async (id: string, resourcePath: string) => {
+				await fs.writeFile(resourcePath, 'Second');
+				await Resource.save({ id, title: 'Renamed' });
+			},
+			expected: { title: 'Renamed', content: 'Second' },
+		},
+	])('should not undo changes made just after a resource file is saved to the database: $label', async ({ secondChange, expected }) => {
+		using watcher = mockDirectoryWatcher();
+		const { id, tempDir, mirror, resourcePath } = await mirrorTestResource();
+
+		const copyMock = jest.spyOn(shim.fsDriver(), 'copy').mockImplementationOnce(async (source, target) => {
+			await fs.copy(source, target);
+			await secondChange(id, resourcePath);
+		});
+		await fs.writeFile(resourcePath, 'First');
+		watcher.emit(DirectoryWatchEventType.Change, resourcePath);
+		await mirror.waitForIdle();
+		copyMock.mockRestore();
+
+		const resourceFiles = (await fs.readdir(join(tempDir, 'resources'))).filter(name => !name.endsWith('.metadata.yml'));
+		expect(resourceFiles).toHaveLength(1);
+		const newResourcePath = join(tempDir, 'resources', resourceFiles[0]);
+		watcher.emit(DirectoryWatchEventType.Change, newResourcePath);
+		await mirror.waitForIdle();
+
+		const resource = await Resource.load(id);
+		expect(resource.title).toBe(expected.title);
+		expect(await fs.readFile(Resource.fullPath(resource), 'utf8')).toBe(expected.content);
+		expect(await fs.readFile(newResourcePath, 'utf8')).toBe(expected.content);
+	});
+
+	test('should not undo a change to a resource metadata file made just after an earlier change is saved to the database', async () => {
+		using watcher = mockDirectoryWatcher();
+		const { id, mirror, resourcePath } = await mirrorTestResource();
+		const metadataPath = `${resourcePath}.metadata.yml`;
+		const writeTitle = (title: string) => fs.writeFile(metadataPath, `title: ${title}\nid: ${id}\n`);
+
+		const originalSave = Resource.save.bind(Resource);
+		const saveMock = jest.spyOn(Resource, 'save').mockImplementationOnce(async (resource, options) => {
+			const result = await originalSave(resource, options);
+			await writeTitle('Second');
+			return result;
+		});
+		await writeTitle('First');
+		watcher.emit(DirectoryWatchEventType.Change, metadataPath);
+		await mirror.waitForIdle();
+		saveMock.mockRestore();
+
+		watcher.emit(DirectoryWatchEventType.Change, metadataPath);
+		await mirror.waitForIdle();
+
+		expect((await Resource.load(id)).title).toBe('Second');
+		expect(await fs.readFile(metadataPath, 'utf8')).toContain('title: Second');
+	});
+
+	test('should not undo changes to fields that are not mirrored when a file is edited', async () => {
+		const tempDir = await createTempDir();
+		const { id } = await Note.save({ title: 'Note', body: 'Test', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const notePath = join(tempDir, 'Note.md');
+		const appendToFile = async (content: string) => {
+			await fs.appendFile(notePath, content);
+			watcher.emit(DirectoryWatchEventType.Change, notePath);
+			await mirror.waitForIdle();
+		};
+
+		await appendToFile(' 1');
+		await Note.save({ id, order: 1234 });
+		await appendToFile(' 2');
+
+		expect(await Note.load(id)).toMatchObject({ body: 'Test 1 2', order: 1234 });
 	});
 });

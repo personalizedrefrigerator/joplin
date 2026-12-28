@@ -182,6 +182,9 @@ export default class {
 				// compatibility).
 				result.parent_id = item.parent_id;
 				result.deleted_time = item.deleted_time;
+				// blob_updated_time isn't passed to Resource.save if the content is unchanged. If it were missing here,
+				// databaseItemChangeTask would mistake this database update for a user's edit and write it to the mirrored folder.
+				result.blob_updated_time ??= item.blob_updated_time;
 			}
 			return result;
 		};
@@ -197,7 +200,21 @@ export default class {
 			},
 			onUpdate: async (event) => {
 				debugLogger.debug('onUpdate', event.item.title);
-				await onLocalAddOrUpdate(event, false);
+				const result = await onLocalAddOrUpdate(event, false);
+
+				if (isResourceItem(event.item)) {
+					if (!isResourceItem(result)) {
+						throw new Error(`Invalid state: Item (${event.item.id}) is no longer a resource after being processed by onLocalAddOrUpdate.`);
+					}
+
+					// Merge event.item and result:
+					// - onLocalAddOrUpdate saves to the database. This can change blob_updated_time, which is used
+					//   to determine whether a resource content change happened when receiving item change events from Joplin.
+					// - Don't return the full result: result is the item saved to the Joplin database and includes extra fields.
+					//   Fields in the tree are included in later saves, so extra fields (e.g. share_id) from the database could undo changes made in Joplin.
+					return { ...event.item, blob_updated_time: result.blob_updated_time };
+				}
+				return undefined;
 			},
 			onDelete: async ({ item }): Promise<void> => {
 				if (item.virtual) return;
@@ -268,9 +285,13 @@ export default class {
 					logger.warn(`Unable to copy resource from internal for item ${item.id}.`);
 				} else {
 					const hash = await shim.fsDriver().md5File(internalSourcePath);
-					await shim.fsDriver().copy(internalSourcePath, fullPath);
-					// Only update the hash after copying: If copying fails, the file still has its old content.
-					this.resourceFileHashes_.set(item.id, hash);
+					// If Joplin's copy hasn't changed since the last read or write, the mirrored file may be newer.
+					const changedInJoplin = hash !== this.resourceFileHashes_.get(item.id);
+					if (changedInJoplin || !await shim.fsDriver().exists(fullPath)) {
+						await shim.fsDriver().copy(internalSourcePath, fullPath);
+						// Only update the hash after copying: If copying fails, the file still has its old content.
+						this.resourceFileHashes_.set(item.id, hash);
+					}
 				}
 			} else {
 				throw new Error(`Cannot handle item with type ${item.type_}`);
