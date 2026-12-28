@@ -34,8 +34,18 @@ const generateChecksumFile = () => {
 	return [sha512FilePath, sha512sumFilePath];
 };
 
+// Read by the updater to avoid offering releases that can't run on the user's system. Every release
+// runner publishes it, so that it's present even if one runner fails: electron-builder replaces the
+// asset if it was already uploaded.
+const copySupportedPlatformsFile = () => {
+	const fileName = 'supported-platforms.json';
+	const outputPath = path.join(distPath, fileName);
+	fs.copyFileSync(path.join(__dirname, fileName), outputPath);
+	return [outputPath];
+};
+
 const mainHook = () => {
-	return generateChecksumFile() || [];
+	return [...(generateChecksumFile() || []), ...copySupportedPlatformsFile()];
 };
 
 exports.default = mainHook;

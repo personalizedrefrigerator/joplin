@@ -1,0 +1,7 @@
+{
+	"win32": { "minOsVersion": "10.0.0", "arch": ["x64", "ia32", "arm64"] },
+	"darwin": { "minOsVersion": "12.0.0", "arch": ["x64", "arm64"] },
+
+	"// ": "Linux requirements are enforced separately, by the install script",
+	"linux": {}
+}
