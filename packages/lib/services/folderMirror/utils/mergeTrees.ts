@@ -74,7 +74,9 @@ const mergeTrees = async (
 			// mirrored folder.
 			await remoteTree.deleteAtPath(path, modifyRemote);
 		} else if (!inLocalTree) {
-			await localTree.processItem(path, remoteItem, modifyLocal);
+			// Don't pass `path` since we're updating the local tree: Folders with the same
+			// title can have different paths in each tree, so it may be in a different folder in localTree.
+			await localTree.processItem(null, remoteItem, modifyLocal);
 		} else {
 			localTree.checkRep_();
 			remoteTree.checkRep_();

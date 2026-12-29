@@ -632,17 +632,26 @@ export default class {
 	}
 
 	private async handleWatcherEventTask(event: DirectoryWatchEvent): Promise<void> {
-		const itemAtPath = async (relativePath: string) => {
+		const loadItemFromDisk = async (relativePath: string) => {
 			let stat = await shim.fsDriver().stat(join(this.baseFilePath, relativePath));
 			stat = { ...stat, path: relativePath };
 
 			return await statToItem(this.baseFilePath, stat, this.remoteTree_);
 		};
 
+		// Checks whether the file at the ID's path (e.g. ./note.md) still has the same id.
+		const fileOnDiskHasSameId = async (id: string) => {
+			if (!this.remoteTree_.hasId(id)) return false;
+
+			const knownPath = this.remoteTree_.pathFromId(id);
+			const exists = await shim.fsDriver().exists(join(this.baseFilePath, knownPath));
+			return exists && (await loadItemFromDisk(knownPath))?.id === id;
+		};
+
 		const handleFileAdd = async (path: string, item?: FolderItem) => {
 			if (path.startsWith('.')) return;
 
-			item ??= await itemAtPath(path);
+			item ??= await loadItemFromDisk(path);
 			if (!item) return; // Unsupported
 
 			// Watcher events are also sent for files written by the mirror. By the time such an event is handled,
@@ -677,7 +686,11 @@ export default class {
 			// a new ID without breaking file renaming.
 			if (item.id && this.remoteTree_.hasId(item.id)) {
 				const remotePath = this.remoteTree_.pathFromId(item.id);
-				if (remotePath !== path) {
+				if (
+					remotePath !== path
+					// If a different item's file is now at the original path (e.g. two files were swapped), it must not be moved.
+					&& await fileOnDiskHasSameId(item.id)
+				) {
 					writeToDisk = true;
 				}
 			}
@@ -689,6 +702,14 @@ export default class {
 			}
 
 			debugLogger.groupEnd();
+		};
+
+		const handleFileRemoved = async (path: string) => {
+			const { id, title } = this.remoteTree_.getAtPath(path);
+			debugLogger.debug(`file for item (title: ${title}) no longer exists at ${path}. Delete`);
+
+			await this.remoteTree_.deleteAtPath(path, noOpActionListeners);
+			await this.localTree_.deleteItemAtId(id, this.modifyLocalActions_);
 		};
 
 		let fullPath = event.path;
@@ -714,7 +735,7 @@ export default class {
 
 		try {
 			if (await shim.fsDriver().exists(fullPath)) {
-				let item = await itemAtPath(path);
+				let item = await loadItemFromDisk(path);
 
 				// Unsupported file type
 				if (!item) {
@@ -722,10 +743,23 @@ export default class {
 					return;
 				}
 
+				const hasDifferentId = item.id && this.remoteTree_.hasPath(path) && this.remoteTree_.idAtPath(path) !== item.id;
+				if (hasDifferentId && !isFolderItem(item) && event.type !== DirectoryWatchEventType.Unlink) {
+					if (await fileOnDiskHasSameId(item.id)) {
+						logger.warn(`Skipping ${path}: It has the same ID as ${this.remoteTree_.pathFromId(item.id)}. Was the file copied?`);
+						return;
+					}
+
+					// Another item's file was moved to this path, replacing the original file.
+					await handleFileRemoved(path);
+				}
+
 				// Changes to existing files are sometimes reported as additions (e.g. just after watching starts on macOS).
 				const isExistingItem = item.id && this.remoteTree_.hasPath(path) && this.remoteTree_.idAtPath(path) === item.id;
+				// Replacing a file can be reported as a change, even if the new file's item isn't in the tree.
+				const isUnknownItem = !this.remoteTree_.hasPath(path) && !this.remoteTree_.hasId(item.id);
 
-				if (event.type === DirectoryWatchEventType.Add && !isExistingItem) { // File created, renamed, or deleted
+				if ((event.type === DirectoryWatchEventType.Add && !isExistingItem) || (event.type === DirectoryWatchEventType.Change && isUnknownItem)) {
 					await handleFileAdd(path, item);
 				} else if (event.type === DirectoryWatchEventType.Add || event.type === DirectoryWatchEventType.Change) {
 					if (!item.id && this.remoteTree_.hasPath(path)) {
@@ -756,11 +790,7 @@ export default class {
 					return exhaustivenessCheck;
 				}
 			} else if (this.remoteTree_.hasPath(path)) {
-				const remoteItem = this.remoteTree_.getAtPath(path);
-				debugLogger.debug(`file (note title: ${remoteItem.title}) doesn't exist at ${fullPath}. Delete`);
-
-				await this.remoteTree_.deleteAtPath(path, noOpActionListeners);
-				await this.localTree_.deleteItemAtId(remoteItem.id, this.modifyLocalActions_);
+				await handleFileRemoved(path);
 			}
 		} finally {
 			debugLogger.groupEnd();

@@ -694,6 +694,19 @@ describe('FolderMirror.fullSync', () => {
 		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id})`);
 	});
 
+	test('should not add notes from disk to an unrelated notebook with the same title as their folder', async () => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, { 'work/onDisk.md': 'Test' });
+		const existingFolder = await Folder.save({ title: 'work', parent_id: '' });
+
+		const mirror = new FolderMirror(tempDir, '');
+		await mirror.fullSync();
+
+		const note = await Note.loadByTitle('onDisk');
+		expect(note.parent_id).not.toBe(existingFolder.id);
+		expect(await Folder.load(note.parent_id)).toMatchObject({ title: 'work' });
+	});
+
 	// TODO: test notes with duplicate names
 	// TODO: test folder with duplicate names
 

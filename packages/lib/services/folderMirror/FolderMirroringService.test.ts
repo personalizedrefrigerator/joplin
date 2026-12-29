@@ -1148,4 +1148,111 @@ describe('FolderMirroringService', () => {
 
 		expect((await Note.load(id)).body).toBe('Test 1 2');
 	});
+
+	test.each([
+		{
+			label: 'change, unlink',
+			events: [
+				{ type: DirectoryWatchEventType.Change, path: 'a.md' },
+				{ type: DirectoryWatchEventType.Unlink, path: 'b.md' },
+			],
+		},
+		{
+			label: 'unlink, change',
+			events: [
+				{ type: DirectoryWatchEventType.Unlink, path: 'b.md' },
+				{ type: DirectoryWatchEventType.Change, path: 'a.md' },
+			],
+		},
+		{
+			label: 'unlink both, add',
+			events: [
+				{ type: DirectoryWatchEventType.Unlink, path: 'a.md' },
+				{ type: DirectoryWatchEventType.Unlink, path: 'b.md' },
+				{ type: DirectoryWatchEventType.Add, path: 'a.md' },
+			],
+		},
+	])('should only move the replaced note to the trash when a file is replaced with another note\'s file (events: $label)', async ({ events }) => {
+		const tempDir = await createTempDir();
+		const noteA = await Note.save({ title: 'a', body: 'A', parent_id: '' });
+		const noteB = await Note.save({ title: 'b', body: 'B', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const pathA = join(tempDir, 'a.md');
+
+		await fs.rename(join(tempDir, 'b.md'), pathA);
+		for (const { type, path } of events) {
+			watcher.emit(type, join(tempDir, path));
+			await mirror.waitForIdle();
+		}
+
+		expect((await Note.load(noteA.id)).deleted_time).toBeGreaterThan(0);
+		expect(await Note.load(noteB.id)).toMatchObject({ body: 'B', deleted_time: 0 });
+
+		// Deleting the file should delete the note that replaced the original
+		await fs.remove(pathA);
+		watcher.emit(DirectoryWatchEventType.Unlink, pathA);
+		await mirror.waitForIdle();
+		expect((await Note.load(noteB.id)).deleted_time).toBeGreaterThan(0);
+	});
+
+	test.each([
+		{
+			label: 'change both',
+			events: [
+				{ type: DirectoryWatchEventType.Change, path: 'a.md' },
+				{ type: DirectoryWatchEventType.Change, path: 'b.md' },
+			],
+		},
+		{
+			label: 'unlink both, add both',
+			events: [
+				{ type: DirectoryWatchEventType.Unlink, path: 'a.md' },
+				{ type: DirectoryWatchEventType.Unlink, path: 'b.md' },
+				{ type: DirectoryWatchEventType.Add, path: 'a.md' },
+				{ type: DirectoryWatchEventType.Add, path: 'b.md' },
+			],
+		},
+	])('should not delete notes or files when two files are swapped (events: $label)', async ({ events }) => {
+		const tempDir = await createTempDir();
+		const noteA = await Note.save({ title: 'a', body: 'A', parent_id: '' });
+		const noteB = await Note.save({ title: 'b', body: 'B', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const pathA = join(tempDir, 'a.md');
+		const pathB = join(tempDir, 'b.md');
+		const originalFileA = await fs.readFile(pathA, 'utf8');
+		const originalFileB = await fs.readFile(pathB, 'utf8');
+
+		await fs.writeFile(pathA, originalFileB);
+		await fs.writeFile(pathB, originalFileA);
+		for (const { type, path } of events) {
+			watcher.emit(type, join(tempDir, path));
+			await mirror.waitForIdle();
+		}
+
+		expect(await Note.load(noteA.id)).toMatchObject({ body: 'A', deleted_time: 0 });
+		expect(await Note.load(noteB.id)).toMatchObject({ body: 'B', deleted_time: 0 });
+		await verifyDirectoryMatches(tempDir, { 'a.md': originalFileB, 'b.md': originalFileA });
+	});
+
+	test('should not delete notes or files when a file is replaced with a copy of another note\'s file', async () => {
+		const tempDir = await createTempDir();
+		const noteA = await Note.save({ title: 'a', body: 'A', parent_id: '' });
+		const noteB = await Note.save({ title: 'b', body: 'B', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await fs.copy(join(tempDir, 'b.md'), join(tempDir, 'a.md'));
+		watcher.emit(DirectoryWatchEventType.Change, join(tempDir, 'a.md'));
+		await mirror.waitForIdle();
+
+		expect((await Note.load(noteA.id)).deleted_time).toBe(0);
+		expect((await Note.load(noteB.id)).deleted_time).toBe(0);
+		expect(await fs.pathExists(join(tempDir, 'b.md'))).toBe(true);
+	});
 });

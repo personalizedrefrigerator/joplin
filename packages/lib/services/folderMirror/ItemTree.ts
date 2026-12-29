@@ -383,8 +383,12 @@ export default class ItemTree {
 				}
 			}
 		} else if (!item.deleted_time) {
-			const parentPath = this.pathFromId(item.parent_id);
-			result = await this.addItemTo(parentPath, item, listeners);
+			if (observedPath && !this.hasPath(observedPath)) {
+				result = await this.addItemAt(observedPath, item, listeners);
+			} else {
+				const parentPath = this.pathFromId(item.parent_id);
+				result = await this.addItemTo(parentPath, item, listeners);
+			}
 
 			this.checkRep_();
 		}
