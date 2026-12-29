@@ -1150,6 +1150,52 @@ describe('FolderMirroringService', () => {
 	});
 
 	test.each([
+		{ label: 'permanently deleted', toTrash: false },
+		{ label: 'moved to the trash', toTrash: true },
+	])('should remove files without errors when items are $label just after being saved', async ({ toTrash }) => {
+		const tempDir = await createTempDir();
+		const folder = await Folder.save({ title: 'folder', parent_id: '' });
+		await Note.save({ title: 'child', body: '', parent_id: folder.id });
+		const note = await Note.save({ title: 'note', body: '', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const newNote = await Note.save({ title: 'new', body: '', parent_id: '' });
+		await Note.save({ id: note.id, body: 'Updated' });
+		await Folder.save({ id: folder.id, title: 'renamed' });
+		await Note.batchDelete([newNote.id, note.id], { toTrash });
+		await Folder.delete(folder.id, { toTrash });
+
+		// waitForIdle rejects if handling an event fails
+		await mirror.waitForIdle();
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'note.md'));
+		await mirror.waitForIdle();
+
+		await verifyDirectoryMatches(tempDir, {});
+	});
+
+	test('should remove files without errors when the mirrored notebook is deleted', async () => {
+		const tempDir = await createTempDir();
+		const mirroredFolder = await Folder.save({ title: 'mirrored' });
+		const subfolder = await Folder.save({ title: 'subfolder', parent_id: mirroredFolder.id });
+		await Note.save({ title: 'note', body: '', parent_id: mirroredFolder.id });
+		await Note.save({ title: 'child', body: '', parent_id: subfolder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, mirroredFolder.id);
+
+		await Folder.delete(mirroredFolder.id, { toTrash: false });
+
+		// waitForIdle rejects if handling an event fails
+		await mirror.waitForIdle();
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'note.md'));
+		await mirror.waitForIdle();
+
+		await verifyDirectoryMatches(tempDir, {});
+	});
+
+	test.each([
 		{
 			label: 'change, unlink',
 			events: [

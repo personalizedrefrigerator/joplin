@@ -57,15 +57,13 @@ enum FolderMirrorEventType {
 	FullSync = 'fullSync',
 	WatcherEvent = 'watcherEvent',
 	DatabaseItemChange = 'dbChange',
-	DatabaseItemDelete = 'dbDelete',
 }
 
-type LocalChangeEvent = { type: FolderMirrorEventType.DatabaseItemChange; id: string; parentId: string };
-type LocalDeleteEvent = { type: FolderMirrorEventType.DatabaseItemDelete; id: string };
+type LocalChangeEvent = { type: FolderMirrorEventType.DatabaseItemChange; id: string; parentId?: string };
 type WatcherEvent = { type: FolderMirrorEventType.WatcherEvent; event: DirectoryWatchEvent };
 type FullSyncEvent = { type: FolderMirrorEventType.FullSync };
 
-type ActionQueueEvent = LocalChangeEvent|LocalDeleteEvent|WatcherEvent|FullSyncEvent;
+type ActionQueueEvent = LocalChangeEvent|WatcherEvent|FullSyncEvent;
 
 export default class {
 
@@ -104,10 +102,7 @@ export default class {
 
 			if (currentContext.type === FolderMirrorEventType.FullSync) {
 				return true;
-			} else if (
-				currentContext.type === FolderMirrorEventType.DatabaseItemChange
-				|| currentContext.type === FolderMirrorEventType.DatabaseItemDelete
-			) {
+			} else if (currentContext.type === FolderMirrorEventType.DatabaseItemChange) {
 				if (currentContext.type !== nextContext.type) throw new Error('Unreachable');
 
 				return currentContext.id === nextContext.id;
@@ -377,7 +372,7 @@ export default class {
 
 	public onLocalItemDelete(id: string) {
 		if (this.watcher_ && this.localTree_.hasId(id)) {
-			this.actionQueue_.push(this.handleQueueAction, { type: FolderMirrorEventType.DatabaseItemDelete, id });
+			this.actionQueue_.push(this.handleQueueAction, { type: FolderMirrorEventType.DatabaseItemChange, id });
 		}
 	}
 
@@ -452,9 +447,7 @@ export default class {
 		case FolderMirrorEventType.FullSync:
 			return this.fullSyncTask();
 		case FolderMirrorEventType.DatabaseItemChange:
-			return this.databaseEventHandler_.handleChange(context.id, context.parentId);
-		case FolderMirrorEventType.DatabaseItemDelete:
-			return this.databaseEventHandler_.handleDelete(context.id);
+			return this.databaseEventHandler_.handle(context.id, context.parentId);
 		case FolderMirrorEventType.WatcherEvent:
 			return this.watcherEventHandler_.handle(context.event);
 		default:

@@ -16,13 +16,19 @@ import withNormalizedBody from '../utils/withNormalizedBody';
 export default class DatabaseEventHandler {
 	public constructor(private context_: MirrorContext) {}
 
-	public async handleChange(id: string, parentId: string) {
+	// Only the item's current state matters, so this also handles deleted items.
+	public async handle(id: string, parentId?: string) {
 		if (!this.context_.localTree.hasId(id) && !this.context_.localTree.hasId(parentId)) {
 			debugLogger.debug('skip item', id, 'not in export dir');
 			return;
 		}
 
-		let item: FolderItem = await BaseItem.loadItemById(id);
+		let item: FolderItem|null = await BaseItem.loadItemById(id);
+		if (!item || item.deleted_time) {
+			await this.removeItem_(id);
+			return;
+		}
+
 		debugLogger.debug('localItemUpdate', item.title);
 
 		if (item.type_ === ModelType.Resource) {
@@ -80,10 +86,19 @@ export default class DatabaseEventHandler {
 		await this.context_.remoteTree.optimizeItemPath(item, this.context_.modifyRemoteActions);
 	}
 
-	public async handleDelete(id: string) {
-		debugLogger.debug('onLocalItemDelete', this.context_.localTree.pathFromId(id));
+	private async removeItem_(id: string) {
+		debugLogger.debug('onLocalItemDelete', id);
 
-		await this.context_.localTree.deleteItemAtId(id, noOpActionListeners);
-		await this.context_.remoteTree.deleteItemAtId(id, this.context_.modifyRemoteActions);
+		// The trees can't be used without their root. The notebook's contents are removed by their own events.
+		const isMirroredNotebook = this.context_.localTree.hasId(id) && this.context_.localTree.pathFromId(id) === '.';
+		if (isMirroredNotebook) return;
+
+		// The item may have already been removed (e.g. with its parent folder)
+		if (this.context_.localTree.hasId(id)) {
+			await this.context_.localTree.deleteItemAtId(id, noOpActionListeners);
+		}
+		if (this.context_.remoteTree.hasId(id)) {
+			await this.context_.remoteTree.deleteItemAtId(id, this.context_.modifyRemoteActions);
+		}
 	}
 }
