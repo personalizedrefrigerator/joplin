@@ -76,6 +76,16 @@ describe('ItemTree', () => {
 		tree.checkRep_();
 	});
 
+	test('should not support moving a folder into itself', async () => {
+		const tree = new ItemTree(baseItem);
+		await tree.addItemTo('', { title: 'Folder', id: '12345678901234567890123456789012', type_: ModelType.Folder }, noOpActionListeners);
+		await tree.addItemTo('Folder', { title: 'Subfolder', id: '22345678901234567890123456789012', type_: ModelType.Folder }, noOpActionListeners);
+		const itemsBefore = [...tree.items()];
+
+		await expect(tree.move('Folder', 'Folder/Subfolder', noOpActionListeners)).rejects.toThrow('cannot move a folder into itself');
+		expect([...tree.items()]).toEqual(itemsBefore);
+	});
+
 	test('should move all children when moving a folder', async () => {
 		const tree = new ItemTree(baseItem);
 

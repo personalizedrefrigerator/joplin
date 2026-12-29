@@ -5,6 +5,7 @@ import FolderMirror from './FolderMirror';
 import { extname, join } from 'path';
 import createFilesFromPathRecord from '../../utils/pathRecord/createFilesFromPathRecord';
 import verifyDirectoryMatches from '../../utils/pathRecord/verifyDirectoryMatches';
+import directoryToPathRecord from '../../utils/pathRecord/directoryToPathRecord';
 import * as fs from 'fs-extra';
 import shim from '../../shim';
 import Resource from '../../models/Resource';
@@ -710,4 +711,42 @@ describe('FolderMirror.fullSync', () => {
 	// TODO: test notes with duplicate names
 	// TODO: test folder with duplicate names
 
+
+	test.each([
+		{ label: 'newer', timeOffset: 60_000 },
+		{ label: 'older', timeOffset: -60_000 },
+	])('should not move folders with the same title when their paths on disk are swapped and $label', async ({ timeOffset }) => {
+		const folders = [
+			await Folder.save({ title: 'folder', parent_id: '' }),
+			await Folder.save({ title: 'folder', parent_id: '' }),
+		];
+		const notes = [
+			await Note.save({ title: 'note 0', body: '', parent_id: folders[0].id }),
+			await Note.save({ title: 'note 1', body: '', parent_id: folders[1].id }),
+		];
+
+		const tempDir = await createTempDir();
+		await new FolderMirror(tempDir, '').fullSync();
+
+		await fs.move(join(tempDir, 'folder'), join(tempDir, 'original'));
+		await fs.move(join(tempDir, 'folder--1'), join(tempDir, 'folder'));
+		await fs.move(join(tempDir, 'original'), join(tempDir, 'folder--1'));
+		const updatedTime = new Date(Date.now() + timeOffset);
+		for (const path of ['folder', 'folder/.folder.yml', 'folder--1', 'folder--1/.folder.yml']) {
+			await fs.utimes(join(tempDir, path), updatedTime, updatedTime);
+		}
+		const filesBefore = await directoryToPathRecord(tempDir);
+		const newNote = await Note.save({ title: 'new', body: '', parent_id: folders[1].id });
+
+		await new FolderMirror(tempDir, '').fullSync();
+
+		await verifyDirectoryMatches(tempDir, {
+			...filesBefore,
+			'folder/new.md': `---\ntitle: new\nid: ${newNote.id}\n---\n\n`,
+		});
+		for (const [index, folder] of folders.entries()) {
+			expect(await Folder.load(folder.id)).toMatchObject({ title: 'folder', parent_id: '' });
+			expect(await Note.load(notes[index].id)).toMatchObject({ parent_id: folder.id });
+		}
+	});
 });

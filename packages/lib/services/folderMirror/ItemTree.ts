@@ -214,6 +214,9 @@ export default class ItemTree {
 			} else {
 				throw new Error(`Cannot move item from ${fromPath} to ${toPath} -- cannot make item a child of a non-folder.`);
 			}
+			if (toPath.startsWith(`${fromPath}/`)) {
+				throw new Error(`Cannot move item from ${fromPath} to ${toPath} -- cannot move a folder into itself.`);
+			}
 
 			// Handle the case where an item is being moved from the trash.
 			if (item.deleted_time) {

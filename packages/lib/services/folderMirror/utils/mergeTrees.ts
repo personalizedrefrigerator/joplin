@@ -1,4 +1,4 @@
-import { dirname } from 'path';
+import { basename, dirname, join } from 'path';
 import { itemDiffFields } from '../constants';
 import fieldsMatch from './fieldsMatch';
 import debugLogger from './debugLogger';
@@ -17,6 +17,8 @@ const mergeTrees = async (
 		if (handledIds.has(localItem.id)) continue;
 
 		const id = localItem.id;
+		// Use IDs to find parent folders: Folders with the same title can have different paths in each tree.
+		const localParentId = localTree.idAtPath(dirname(localPath));
 
 		if (remoteTree.hasId(id)) {
 			const remoteItem = remoteTree.getAtId(id);
@@ -32,15 +34,24 @@ const mergeTrees = async (
 				}
 			}
 
-			// Because folders can have children, it's more important to keep their paths up-to-date.
-			const isRenamedFolder = remotePath !== localPath && localItem.type_ === ModelType.Folder;
-			if (dirname(remotePath) !== dirname(localPath) || isRenamedFolder) {
-				if (localItem.updated_time >= remoteItem.updated_time) {
-					debugLogger.debug('moveRemote', remotePath, '->', localPath);
-					await remoteTree.move(remotePath, localPath, modifyRemote);
+			const remoteParentId = remoteTree.idAtPath(dirname(remotePath));
+			const isLocalNewer = localItem.updated_time >= remoteItem.updated_time;
+			if (localParentId !== remoteParentId) {
+				if (isLocalNewer) {
+					debugLogger.debug('moveRemote', remotePath, '-> parent', localParentId);
+					await remoteTree.moveToParent(id, localParentId, modifyRemote);
 				} else {
-					debugLogger.debug('moveLocal', localPath, '->', remotePath);
-					await localTree.move(localPath, remotePath, modifyLocal);
+					debugLogger.debug('moveLocal', localPath, '-> parent', remoteParentId);
+					await localTree.moveToParent(id, remoteParentId, modifyLocal);
+				}
+			} else if (localItem.type_ === ModelType.Folder && basename(remotePath) !== basename(localPath)) {
+				if (isLocalNewer) {
+					await remoteTree.optimizeItemPath(remoteTree.getAtId(id), modifyRemote);
+				} else {
+					const newLocalPath = join(dirname(localPath), basename(remotePath));
+					if (!localTree.hasPath(newLocalPath)) {
+						await localTree.move(localPath, newLocalPath, modifyLocal);
+					}
 				}
 			}
 
@@ -52,8 +63,7 @@ const mergeTrees = async (
 			debugLogger.debug('Add local item to remote:', localPath);
 			// Add to the parent -- handles the case where an item with localPath already
 			// exists in the remote.
-			const localParentPath = dirname(localPath);
-			await remoteTree.addItemTo(localParentPath, localItem, modifyRemote);
+			await remoteTree.addItemTo(remoteTree.pathFromId(localParentId), localItem, modifyRemote);
 		}
 
 		handledIds.add(localItem.id);
