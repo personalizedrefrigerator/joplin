@@ -1,0 +1,89 @@
+import { ModelType } from '../../../BaseModel';
+import BaseItem from '../../../models/BaseItem';
+import Note from '../../../models/Note';
+import { NoteEntity } from '../../database/types';
+import { itemDiffFields, resourcesDirId } from '../constants';
+import { noOpActionListeners } from '../ItemTree';
+import { LinkType } from '../LinkTracker';
+import MirrorContext from './MirrorContext';
+import { FolderItem, isNoteItem } from '../types';
+import addNewLocalResource from '../utils/addNewLocalResource';
+import debugLogger from '../utils/debugLogger';
+import keysMatch from '../utils/keysMatch';
+import withNormalizedBody from '../utils/withNormalizedBody';
+
+// Applies changes made in Joplin to the mirrored directory.
+export default class DatabaseEventHandler {
+	public constructor(private context_: MirrorContext) {}
+
+	public async handleChange(id: string, parentId: string) {
+		if (!this.context_.localTree.hasId(id) && !this.context_.localTree.hasId(parentId)) {
+			debugLogger.debug('skip item', id, 'not in export dir');
+			return;
+		}
+
+		let item: FolderItem = await BaseItem.loadItemById(id);
+		debugLogger.debug('localItemUpdate', item.title);
+
+		if (item.type_ === ModelType.Resource) {
+			// Resources generally don't have a parent_id or deleted_time, so these need to be added.
+			item = { parent_id: resourcesDirId, deleted_time: 0, ...item };
+		} else if (isNoteItem(item)) {
+			item = withNormalizedBody(item);
+		} else if (item.type_ !== ModelType.Folder) {
+			throw new Error('DatabaseEventHandler only supports notes, resources, and folders');
+		}
+
+		debugLogger.debug('onLocalItemUpdate', item.title, 'in', this.context_.localTree.pathFromId(item.parent_id));
+
+		let localItem: FolderItem|null = null;
+		if (this.context_.localTree.hasId(item.id)) {
+			localItem = this.context_.localTree.getAtId(item.id);
+
+			// Ensure that all links are database links so we can do a comparison
+			if (isNoteItem(localItem)) {
+				const path = this.context_.localTree.pathFromId(item.id);
+				localItem = {
+					...localItem,
+					// Use remoteLinkTracker -- its paths are more likely to be accurate to
+					// the file system after a full sync has completed.
+					body: this.context_.remoteLinkTracker.convertLinkTypes(LinkType.IdLink, localItem.body, path),
+				};
+			}
+
+			if (keysMatch(localItem, item, [...itemDiffFields, 'parent_id'])) {
+				debugLogger.debug('onLocalItemUpdate/skip', item.title, item.deleted_time);
+				return;
+			}
+		}
+
+		if (isNoteItem(item)) {
+			const oldBody = (localItem as NoteEntity)?.body ?? '';
+			const oldLinkedResources = await Note.linkedResourceIds(oldBody);
+
+			const newLinkedResources = await Note.linkedResourceIds(item.body);
+
+			// Handle just-attached resources.
+			// TODO: Should this be done with LinkTracker?
+			for (const resourceId of newLinkedResources) {
+				if (!oldLinkedResources.includes(resourceId)) {
+					debugLogger.debug('new resource id', resourceId);
+					await addNewLocalResource(this.context_, resourceId, true);
+				}
+			}
+		}
+
+		await this.context_.localTree.processItem(null, item, noOpActionListeners);
+		await this.context_.remoteTree.processItem(null, item, this.context_.modifyRemoteActions);
+
+		await this.context_.localTree.optimizeItemPath(item, noOpActionListeners);
+		await this.context_.remoteTree.optimizeItemPath(item, this.context_.modifyRemoteActions);
+	}
+
+	public async handleDelete(id: string) {
+		debugLogger.debug('onLocalItemDelete', this.context_.localTree.pathFromId(id));
+
+		await this.context_.localTree.deleteItemAtId(id, noOpActionListeners);
+		await this.context_.remoteTree.deleteItemAtId(id, this.context_.modifyRemoteActions);
+	}
+}

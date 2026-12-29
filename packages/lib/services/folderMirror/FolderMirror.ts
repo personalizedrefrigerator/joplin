@@ -1,30 +1,28 @@
 import { ModelType } from '../../BaseModel';
-import { DirectoryWatchEvent, DirectoryWatchEventType, DirectoryWatcher } from '../../fs-driver-base';
-import Folder, { FolderEntityWithChildren } from '../../models/Folder';
+import { DirectoryWatchEvent, DirectoryWatcher } from '../../fs-driver-base';
+import Folder from '../../models/Folder';
 import Note from '../../models/Note';
 import shim from '../../shim';
 import { serialize } from '../../utils/frontMatter';
-import { NoteEntity, ResourceEntity } from '../database/types';
-import { basename, dirname, join, relative } from 'path';
+import { NoteEntity } from '../database/types';
+import { join } from 'path';
 import writeFolderInfo from './utils/folderInfo/writeFolderInfo';
 import { FolderItem, ResourceItem, isFolderItem, isNoteItem, isResourceItem } from './types';
 import ItemTree, { ActionListeners, AddOrUpdateEvent, noOpActionListeners } from './ItemTree';
 import uuid from '../../uuid';
 import BaseItem from '../../models/BaseItem';
 import AsyncActionQueue from '../../AsyncActionQueue';
-import { folderInfoFileName } from './utils/folderInfo';
 import LinkTracker, { LinkType } from './LinkTracker';
 import debugLogger from './utils/debugLogger';
-import statToItem from './utils/statToItem';
-import fillRemoteTree from './utils/fillRemoteTree';
 import Resource from '../../models/Resource';
-import { itemDiffFields, resourceMetadataExtension, resourcesDirId, resourcesDirItem, resourcesDirName } from './constants';
+import { itemDiffFields, resourceMetadataExtension } from './constants';
 import resourceToMetadataYml from './utils/resourceToMetadataYml';
 import Logger from '@joplin/utils/Logger';
 import fieldsMatch from './utils/fieldsMatch';
-import keysMatch from './utils/keysMatch';
-import mergeTrees from './utils/mergeTrees';
-import { normalizeLineEndings } from '../../string-utils';
+import MirrorContext, { ResourceFileHashes } from './eventHandlers/MirrorContext';
+import DatabaseEventHandler from './eventHandlers/DatabaseEventHandler';
+import FullSyncHandler from './eventHandlers/FullSyncHandler';
+import WatcherEventHandler from './eventHandlers/WatcherEventHandler';
 const { ALL_NOTES_FILTER_ID } = require('../../reserved-ids.js');
 
 // A logger for less verbose logs (debugLogger is for very verbose logging).
@@ -43,11 +41,6 @@ const getNoteMd = async (note: NoteEntity) => {
 	delete toSave.created_time;
 
 	return serialize(toSave, tagTitles, { includeId: true, replaceResourceLinks: false });
-};
-
-// Both trees use LF line endings. Otherwise, notes that use CRLF would never match their mirrored files.
-const withNormalizedBody = (note: NoteEntity): NoteEntity => {
-	return { ...note, body: normalizeLineEndings(note.body ?? '') };
 };
 
 // Use before saving to the database: The trees can have old values for fields not in itemDiffFields. Saving these values
@@ -84,8 +77,11 @@ export default class {
 	private actionQueue_: AsyncActionQueue<ActionQueueEvent>;
 	private fullSyncEndListeners_: ((error: unknown)=> void)[] = [];
 	private remoteLinkTracker_: LinkTracker;
-	// Resource ID -> the hash of the resource's file in the mirrored directory, when last read or written.
-	private resourceFileHashes_: Map<string, string> = new Map();
+	private resourceFileHashes_: ResourceFileHashes = new Map();
+
+	private watcherEventHandler_: WatcherEventHandler;
+	private databaseEventHandler_: DatabaseEventHandler;
+	private fullSyncHandler_: FullSyncHandler;
 
 	private createUuid_: ()=> string = () => uuid.create();
 
@@ -191,7 +187,7 @@ export default class {
 				result.parent_id = item.parent_id;
 				result.deleted_time = item.deleted_time;
 				// blob_updated_time isn't passed to Resource.save if the content is unchanged. If it were missing here,
-				// databaseItemChangeTask would mistake this database update for a user's edit and write it to the mirrored folder.
+				// DatabaseEventHandler would mistake this database update for a user's edit and write it to the mirrored folder.
 				result.blob_updated_time ??= item.blob_updated_time;
 			}
 			return result;
@@ -336,6 +332,23 @@ export default class {
 				}
 			},
 		};
+
+		const context: MirrorContext = {
+			baseFilePath: this.baseFilePath,
+			localTree: this.localTree_,
+			remoteTree: this.remoteTree_,
+			remoteLinkTracker: this.remoteLinkTracker_,
+			modifyLocalActions: this.modifyLocalActions_,
+			modifyRemoteActions: this.modifyRemoteActions_,
+			resourceFileHashes: this.resourceFileHashes_,
+		};
+		this.watcherEventHandler_ = new WatcherEventHandler(context);
+		this.databaseEventHandler_ = new DatabaseEventHandler(context);
+		this.fullSyncHandler_ = new FullSyncHandler(context, {
+			baseFolderId: this.baseFolderId,
+			// createUuid_ can change after the constructor runs (see test__setCreateUuid).
+			createUuid: () => this.createUuid_(),
+		});
 	}
 
 	private onLinkTrackerItemUpdate_ = async (updatedItem: FolderItem) => {
@@ -418,382 +431,18 @@ export default class {
 		});
 	}
 
-	private async addNewLocalResource(id: string, addToRemote: boolean) {
-		if (this.localTree_.hasId(id)) {
-			debugLogger.debug('Not adding resource with id', id, 'because already present.');
-			return null;
-		}
-
-		const resourceFields = ['id', 'title', 'updated_time', 'blob_updated_time', 'mime', 'filename', 'file_extension'];
-		const resource: ResourceItem = { ...await Resource.load(id, { fields: resourceFields }) };
-		resource.parent_id = resourcesDirId;
-		resource.deleted_time = 0;
-		await this.localTree_.addItemTo(resourcesDirName, resource, noOpActionListeners);
-		if (addToRemote) {
-			await this.remoteTree_.addItemTo(resourcesDirName, resource, this.modifyRemoteActions_);
-		}
-		debugLogger.debug('Added resource', id, 'to', resourcesDirName);
-		return resource;
-	}
-
 	private async fullSyncTask() {
-		const filePath = this.baseFilePath;
-		const baseFolderId = this.baseFolderId;
-		const folderFields = ['id', 'icon', 'title', 'parent_id', 'updated_time', 'deleted_time'];
-		const isAllNotes = baseFolderId === '';
-
-		debugLogger.debug('starting full sync');
-		debugLogger.group();
-
-		const childrenFolders =
-			isAllNotes ? await Folder.all({ fields: folderFields }) : await Folder.allChildrenFolders(baseFolderId, { fields: folderFields });
-		const allFolders = await Folder.allAsTree(childrenFolders, { toplevelId: baseFolderId });
-
-		this.localTree_.resetData();
-		this.remoteTree_.resetData();
-
-
-		const processFolders = async (basePath: string, parentId: string, folders: FolderEntityWithChildren[]) => {
-			for (const folder of folders) {
-				if (folder.deleted_time) continue;
-
-				await this.localTree_.addItemTo(basePath, folder, noOpActionListeners);
-				const folderPath = this.localTree_.pathFromId(folder.id);
-				await processFolders(folderPath, folder.id, folder.children || []);
-			}
-
-			const noteFields = ['id', 'title', 'body', 'is_todo', 'todo_due', 'todo_completed', 'parent_id', 'updated_time', 'deleted_time'];
-			const childNotes = await Note.allByParentId(parentId, { fields: noteFields });
-
-			for (const note of childNotes) {
-				if (note.deleted_time) continue;
-
-				// Add resources first, so that their links get processed first.
-				const linkedItems = await Note.linkedItems(note.body ?? '');
-				const linkedResources: ResourceEntity[] = linkedItems.filter(item => item.type_ === ModelType.Resource);
-
-				// Sort the linked resources for consistency when testing (default sorting may involve
-				// ID ordering).
-				linkedResources.sort((a, b) => {
-					const createdTimeDiff = a.created_time - b.created_time;
-					if (createdTimeDiff !== 0) return createdTimeDiff;
-					const updatedTimeDiff = a.updated_time - b.updated_time;
-					if (updatedTimeDiff !== 0) return updatedTimeDiff;
-					return 0;
-				});
-
-				for (const resource of linkedResources) {
-					await this.addNewLocalResource(resource.id, false);
-				}
-
-				if (!note.deleted_time) {
-					await this.localTree_.addItemTo(basePath, withNormalizedBody(note), noOpActionListeners);
-				}
-			}
-		};
-
-		await this.localTree_.addItemAt(resourcesDirName, resourcesDirItem, noOpActionListeners);
-		await processFolders('', baseFolderId, allFolders);
-		debugLogger.debug('built local tree. Building remote:');
-
-		debugLogger.group();
-		const generatedIds: string[] = [];
-		await fillRemoteTree(filePath, this.remoteTree_, {
-			onAdd: async ({ item }) => {
-				// Items need IDs to be added to the remoteTree.
-				if (!item.id) {
-					debugLogger.debug('Item missing ID.');
-
-					if (this.localTree_.hasPath(filePath)) {
-						item = { ...item, id: this.localTree_.idAtPath(filePath) };
-					} else {
-						item = { ...item, id: this.createUuid_() };
-						generatedIds.push(item.id);
-						debugLogger.debug('Creating a new ID,', item.id);
-					}
-				}
-
-				return item;
-			},
-		});
-		debugLogger.groupEnd();
-
-		for (const id of generatedIds) {
-			const path = this.remoteTree_.pathFromId(id);
-			const item = this.remoteTree_.getAtId(id);
-			await this.remoteTree_.updateAtPath(path, item, this.modifyRemoteActions_);
-		}
-		debugLogger.debug('built remote tree', generatedIds.length, 'new IDs');
-
-		await mergeTrees(this.localTree_, this.remoteTree_, this.modifyLocalActions_, this.modifyRemoteActions_, this.withIdLinks_);
-
-		debugLogger.groupEnd();
-	}
-
-	private async databaseItemChangeTask(id: string, parentId: string) {
-		if (!this.localTree_.hasId(id) && !this.localTree_.hasId(parentId)) {
-			debugLogger.debug('skip item', id, 'not in export dir');
-			return;
-		}
-
-		let item: FolderItem = await BaseItem.loadItemById(id);
-		debugLogger.debug('localItemUpdate', item.title);
-
-		if (item.type_ === ModelType.Resource) {
-			// Resources generally don't have a parent_id or deleted_time, so these need to be added.
-			item = { parent_id: resourcesDirId, deleted_time: 0, ...item };
-		} else if (isNoteItem(item)) {
-			item = withNormalizedBody(item);
-		} else if (item.type_ !== ModelType.Folder) {
-			throw new Error('databaseItemChangeTask only supports notes, resources, and folders');
-		}
-
-		debugLogger.debug('onLocalItemUpdate', item.title, 'in', this.localTree_.pathFromId(item.parent_id));
-
-		let localItem: FolderItem|null = null;
-		if (this.localTree_.hasId(item.id)) {
-			localItem = this.localTree_.getAtId(item.id);
-
-			// Ensure that all links are database links so we can do a comparison
-			if (isNoteItem(localItem)) {
-				const path = this.localTree_.pathFromId(item.id);
-				localItem = {
-					...localItem,
-					// Use remoteLinkTracker_ -- its paths are more likely to be accurate to
-					// the file system after a full sync has completed.
-					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, localItem.body, path),
-				};
-			}
-
-			if (keysMatch(localItem, item, [...itemDiffFields, 'parent_id'])) {
-				debugLogger.debug('onLocalItemUpdate/skip', item.title, item.deleted_time);
-				return;
-			}
-		}
-
-		if (isNoteItem(item)) {
-			const oldBody = (localItem as NoteEntity)?.body ?? '';
-			const oldLinkedResources = await Note.linkedResourceIds(oldBody);
-
-			const newLinkedResources = await Note.linkedResourceIds(item.body);
-
-			// Handle just-attached resources.
-			// TODO: Should this be done with LinkTracker?
-			for (const resourceId of newLinkedResources) {
-				if (!oldLinkedResources.includes(resourceId)) {
-					debugLogger.debug('new resource id', resourceId);
-					await this.addNewLocalResource(resourceId, true);
-				}
-			}
-		}
-
-		await this.localTree_.processItem(null, item, noOpActionListeners);
-		await this.remoteTree_.processItem(null, item, this.modifyRemoteActions_);
-
-		await this.localTree_.optimizeItemPath(item, noOpActionListeners);
-		await this.remoteTree_.optimizeItemPath(item, this.modifyRemoteActions_);
-	}
-
-	private async databaseItemDeleteTask(id: string) {
-		debugLogger.debug('onLocalItemDelete', this.localTree_.pathFromId(id));
-
-		await this.localTree_.deleteItemAtId(id, noOpActionListeners);
-		await this.remoteTree_.deleteItemAtId(id, this.modifyRemoteActions_);
-	}
-
-	private withIdLinks_ = (path: string, item: FolderItem): FolderItem => {
-		if (!isNoteItem(item)) return item;
-		return { ...item, body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body ?? '', path) };
-	};
-
-	// Returns true if saving `item`, which was loaded from the file at `path`, would not change anything.
-	private async matchesRemoteTree_(path: string, item: FolderItem) {
-		if (!item.id || !this.remoteTree_.hasPath(path)) return false;
-
-		const knownItem = this.remoteTree_.getAtPath(path);
-		if (isResourceItem(item)) {
-			const hash = await shim.fsDriver().md5File(join(this.baseFilePath, path));
-			if (hash !== this.resourceFileHashes_.get(item.id)) return false;
-		}
-
-		// These fields don't come from the file's content.
-		const ignoredFields = ['parent_id', 'updated_time', 'deleted_time', 'mime', 'filename', 'file_extension'];
-		// Only fields present in the file can change the database.
-		const fields = Object.keys(item).filter(key => !ignoredFields.includes(key));
-		return fieldsMatch(this.withIdLinks_(path, knownItem), this.withIdLinks_(path, item), fields);
-	}
-
-	// The link tracker needs the links in the remote tree to match those in the file.
-	private async updateRemoteTreeLinks_(path: string, item: FolderItem) {
-		if (!isNoteItem(item)) return;
-
-		const updatedItem = { ...this.remoteTree_.getAtPath(path), body: item.body };
-		await this.remoteTree_.updateAtPath(path, updatedItem, noOpActionListeners);
-	}
-
-	private async handleWatcherEventTask(event: DirectoryWatchEvent): Promise<void> {
-		const loadItemFromDisk = async (relativePath: string) => {
-			let stat = await shim.fsDriver().stat(join(this.baseFilePath, relativePath));
-			stat = { ...stat, path: relativePath };
-
-			return await statToItem(this.baseFilePath, stat, this.remoteTree_);
-		};
-
-		// Checks whether the file at the ID's path (e.g. ./note.md) still has the same id.
-		const fileOnDiskHasSameId = async (id: string) => {
-			if (!this.remoteTree_.hasId(id)) return false;
-
-			const knownPath = this.remoteTree_.pathFromId(id);
-			const exists = await shim.fsDriver().exists(join(this.baseFilePath, knownPath));
-			return exists && (await loadItemFromDisk(knownPath))?.id === id;
-		};
-
-		const handleFileAdd = async (path: string, item?: FolderItem) => {
-			if (path.startsWith('.')) return;
-
-			item ??= await loadItemFromDisk(path);
-			if (!item) return; // Unsupported
-
-			// Watcher events are also sent for files written by the mirror. By the time such an event is handled,
-			// the database may have newer changes, which must not be replaced with the file's content.
-			if (await this.matchesRemoteTree_(path, item)) {
-				await this.updateRemoteTreeLinks_(path, item);
-				return;
-			}
-
-			// Un-deletes the item, if it's already present in the database.
-			item = { ...item, deleted_time: 0 };
-
-			debugLogger.debug('handleAdd at', path);
-			debugLogger.group();
-
-			// Add parent dirs
-			await handleFileAdd(dirname(path));
-
-			item = await this.localTree_.processItem(null, item, this.modifyLocalActions_);
-
-			let writeToDisk = false;
-			if (item.type_ === ModelType.Folder) {
-				// When folders are added remotely, we often need to update/correct the metadata.
-				// Avoid writing to disk otherwise as it can fire add events.
-				writeToDisk = !await shim.fsDriver().exists(join(this.baseFilePath, path, folderInfoFileName));
-			}
-
-			// Handle the case where a note is duplicated and has metadata with an
-			// already-in-use ID. Creating a new ID for the new item does not work here
-			// because of how renaming events are fired. When a file is renamed, it is
-			// copied, **then** the original is deleted. As such, we can't assign the new copy
-			// a new ID without breaking file renaming.
-			if (item.id && this.remoteTree_.hasId(item.id)) {
-				const remotePath = this.remoteTree_.pathFromId(item.id);
-				if (
-					remotePath !== path
-					// If a different item's file is now at the original path (e.g. two files were swapped), it must not be moved.
-					&& await fileOnDiskHasSameId(item.id)
-				) {
-					writeToDisk = true;
-				}
-			}
-
-			if (writeToDisk) {
-				await this.remoteTree_.processItem(path, item, this.modifyRemoteActions_);
-			} else {
-				await this.remoteTree_.processItem(path, item, noOpActionListeners);
-			}
-
-			debugLogger.groupEnd();
-		};
-
-		const handleFileRemoved = async (path: string) => {
-			const { id, title } = this.remoteTree_.getAtPath(path);
-			debugLogger.debug(`file for item (title: ${title}) no longer exists at ${path}. Delete`);
-
-			await this.remoteTree_.deleteAtPath(path, noOpActionListeners);
-			await this.localTree_.deleteItemAtId(id, this.modifyLocalActions_);
-		};
-
-		let fullPath = event.path;
-		let path = relative(this.baseFilePath, fullPath);
-
-		if (!path || path === '.') return;
-
-		debugLogger.debug('event', event.type, path);
-		debugLogger.group();
-
-		// Folder changed (because of the folder metadata file)
-		if (basename(fullPath) === folderInfoFileName) {
-			debugLogger.debug('Folder info changed');
-			fullPath = dirname(fullPath);
-			path = dirname(path);
-		}
-
-		// Resource metadata updated -- use this to update the resource.
-		if (path.endsWith(resourceMetadataExtension) && dirname(path) === resourcesDirName) {
-			path = path.substring(0, path.length - resourceMetadataExtension.length);
-			fullPath = join(this.baseFilePath, path);
-		}
-
+		let syncError: unknown = null;
 		try {
-			if (await shim.fsDriver().exists(fullPath)) {
-				let item = await loadItemFromDisk(path);
-
-				// Unsupported file type
-				if (!item) {
-					debugLogger.debug('Unsupported file type', path);
-					return;
-				}
-
-				const hasDifferentId = item.id && this.remoteTree_.hasPath(path) && this.remoteTree_.idAtPath(path) !== item.id;
-				if (hasDifferentId && !isFolderItem(item) && event.type !== DirectoryWatchEventType.Unlink) {
-					if (await fileOnDiskHasSameId(item.id)) {
-						logger.warn(`Skipping ${path}: It has the same ID as ${this.remoteTree_.pathFromId(item.id)}. Was the file copied?`);
-						return;
-					}
-
-					// Another item's file was moved to this path, replacing the original file.
-					await handleFileRemoved(path);
-				}
-
-				// Changes to existing files are sometimes reported as additions (e.g. just after watching starts on macOS).
-				const isExistingItem = item.id && this.remoteTree_.hasPath(path) && this.remoteTree_.idAtPath(path) === item.id;
-				// Replacing a file can be reported as a change, even if the new file's item isn't in the tree.
-				const isUnknownItem = !this.remoteTree_.hasPath(path) && !this.remoteTree_.hasId(item.id);
-
-				if ((event.type === DirectoryWatchEventType.Add && !isExistingItem) || (event.type === DirectoryWatchEventType.Change && isUnknownItem)) {
-					await handleFileAdd(path, item);
-				} else if (event.type === DirectoryWatchEventType.Add || event.type === DirectoryWatchEventType.Change) {
-					if (!item.id && this.remoteTree_.hasPath(path)) {
-						item.id = this.remoteTree_.idAtPath(path);
-					}
-
-					// Avoid replacing newer changes in the database (see handleFileAdd)
-					if (await this.matchesRemoteTree_(path, item)) {
-						await this.updateRemoteTreeLinks_(path, item);
-						return;
-					}
-
-					const originalRemoteItem = this.remoteTree_.getAtId(item.id);
-
-					item = await this.localTree_.processItem(null, item, this.modifyLocalActions_);
-					await this.remoteTree_.processItem(path, item, noOpActionListeners);
-
-					// When a folder or note is renamed in its frontmatter, also update the filename.
-					if (item.title !== originalRemoteItem?.title) {
-						debugLogger.debug('Optimize remote path');
-						await this.remoteTree_.optimizeItemPath(item, this.modifyRemoteActions_);
-						await this.localTree_.optimizeItemPath(item, noOpActionListeners);
-					}
-				} else if (event.type === DirectoryWatchEventType.Unlink) {
-					logger.warn(`Path ${path} was marked as unlinked, but still exists.`);
-				} else {
-					const exhaustivenessCheck: never = event.type;
-					return exhaustivenessCheck;
-				}
-			} else if (this.remoteTree_.hasPath(path)) {
-				await handleFileRemoved(path);
-			}
+			await this.fullSyncHandler_.handle();
+		} catch (error) {
+			syncError = error;
+			throw error;
 		} finally {
-			debugLogger.groupEnd();
+			for (const listener of this.fullSyncEndListeners_) {
+				listener(syncError);
+			}
+			this.fullSyncEndListeners_ = [];
 		}
 	}
 
@@ -801,27 +450,13 @@ export default class {
 		debugLogger.debug('action', context.type);
 		switch (context.type) {
 		case FolderMirrorEventType.FullSync:
-			try {
-				await this.fullSyncTask();
-			} catch (error) {
-				for (const listener of this.fullSyncEndListeners_) {
-					listener(error);
-				}
-				this.fullSyncEndListeners_ = [];
-				throw error;
-			}
-
-			for (const listener of this.fullSyncEndListeners_) {
-				listener(null);
-			}
-			this.fullSyncEndListeners_ = [];
-			break;
+			return this.fullSyncTask();
 		case FolderMirrorEventType.DatabaseItemChange:
-			return this.databaseItemChangeTask(context.id, context.parentId);
+			return this.databaseEventHandler_.handleChange(context.id, context.parentId);
 		case FolderMirrorEventType.DatabaseItemDelete:
-			return this.databaseItemDeleteTask(context.id);
+			return this.databaseEventHandler_.handleDelete(context.id);
 		case FolderMirrorEventType.WatcherEvent:
-			return this.handleWatcherEventTask(context.event);
+			return this.watcherEventHandler_.handle(context.event);
 		default:
 		{
 			const exhaustivenessCheck: never = context;
