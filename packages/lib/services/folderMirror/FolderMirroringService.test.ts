@@ -1175,6 +1175,33 @@ describe('FolderMirroringService', () => {
 		await verifyDirectoryMatches(tempDir, {});
 	});
 
+	test('should remove files when items are moved out of the mirrored notebook', async () => {
+		const tempDir = await createTempDir();
+		const mirroredFolder = await Folder.save({ title: 'mirrored' });
+		const otherFolder = await Folder.save({ title: 'other' });
+		const subfolder = await Folder.save({ title: 'subfolder', parent_id: mirroredFolder.id });
+		const child = await Note.save({ title: 'child', body: 'Child', parent_id: subfolder.id });
+		const note = await Note.save({ title: 'note', body: 'Note', parent_id: mirroredFolder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, mirroredFolder.id);
+
+		await Note.save({ id: note.id, parent_id: otherFolder.id });
+		await Folder.save({ id: subfolder.id, parent_id: otherFolder.id });
+		await mirror.waitForIdle();
+		await verifyDirectoryMatches(tempDir, {});
+
+		// Removing the files should not affect the moved items
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'note.md'));
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'subfolder', 'child.md'));
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'subfolder'));
+		await mirror.waitForIdle();
+
+		expect(await Note.load(note.id)).toMatchObject({ body: 'Note', parent_id: otherFolder.id, deleted_time: 0 });
+		expect(await Folder.load(subfolder.id)).toMatchObject({ parent_id: otherFolder.id, deleted_time: 0 });
+		expect(await Note.load(child.id)).toMatchObject({ body: 'Child', parent_id: subfolder.id, deleted_time: 0 });
+	});
+
 	test('should remove files without errors when the mirrored notebook is deleted', async () => {
 		const tempDir = await createTempDir();
 		const mirroredFolder = await Folder.save({ title: 'mirrored' });

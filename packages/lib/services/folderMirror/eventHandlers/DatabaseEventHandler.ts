@@ -40,6 +40,12 @@ export default class DatabaseEventHandler {
 			throw new Error('DatabaseEventHandler only supports notes, resources, and folders');
 		}
 
+		const isOutsideMirror = !this.context_.localTree.hasId(item.parent_id);
+		if (isOutsideMirror) {
+			await this.removeItem_(id);
+			return;
+		}
+
 		debugLogger.debug('onLocalItemUpdate', item.title, 'in', this.context_.localTree.pathFromId(item.parent_id));
 
 		let localItem: FolderItem|null = null;
