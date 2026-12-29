@@ -29,8 +29,6 @@ export default class DatabaseEventHandler {
 			return;
 		}
 
-		debugLogger.debug('localItemUpdate', item.title);
-
 		if (item.type_ === ModelType.Resource) {
 			// Resources generally don't have a parent_id or deleted_time, so these need to be added.
 			item = { parent_id: resourcesDirId, deleted_time: 0, ...item };
@@ -46,7 +44,7 @@ export default class DatabaseEventHandler {
 			return;
 		}
 
-		debugLogger.debug('onLocalItemUpdate', item.title, 'in', this.context_.localTree.pathFromId(item.parent_id));
+		debugLogger.debug('DatabaseEventHandler.handle', item.title, 'in', this.context_.localTree.pathFromId(item.parent_id));
 
 		let localItem: FolderItem|null = null;
 		if (this.context_.localTree.hasId(item.id)) {
@@ -64,7 +62,7 @@ export default class DatabaseEventHandler {
 			}
 
 			if (keysMatch(localItem, item, [...itemDiffFields, 'parent_id'])) {
-				debugLogger.debug('onLocalItemUpdate/skip', item.title, item.deleted_time);
+				debugLogger.debug('DatabaseEventHandler.handle/skip', item.title, item.deleted_time);
 				return;
 			}
 		}
@@ -93,7 +91,7 @@ export default class DatabaseEventHandler {
 	}
 
 	private async removeItem_(id: string) {
-		debugLogger.debug('onLocalItemDelete', id);
+		debugLogger.debug('DatabaseEventHandler.removeItem_', id);
 
 		// The trees can't be used without their root. The folder's contents are removed by their own events.
 		const isMirroredFolder = this.context_.localTree.hasId(id) && this.context_.localTree.pathFromId(id) === '.';
