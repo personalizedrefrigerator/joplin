@@ -276,14 +276,14 @@ export default class ItemTree {
 		const item = this.getAtPath(path);
 
 		const canHaveChildren = item.type_ === ModelType.Folder;
-		const promises: Promise<void>[] = [];
+		const childPromises: Promise<void>[] = [];
 		if (canHaveChildren) {
 			// Handle the case where an item starts with path but is not a child of it
 			// (e.g. this/is/a/test2 is not a child of this/is/a/test).
 			const prefix = path.endsWith('/') ? path : `${path}/`;
 			for (const [path] of this.items()) {
 				if (path.startsWith(prefix) && path !== prefix) {
-					promises.push(this.deleteAtPath(path, listeners));
+					childPromises.push(this.deleteAtPath(path, listeners));
 				}
 			}
 		}
@@ -292,11 +292,13 @@ export default class ItemTree {
 		this.pathToItem_.delete(path);
 		this.checkRep_();
 
-		// Return using Promise.all to avoid race conditions (do as much processing before
-		// becoming async as possible).
-		promises.push(listeners.onDelete({ path, item }));
-		// eslint-disable-next-line -- TODO: Fix & determine whether this is really necessary.
-		return Promise.all(promises).then(() => {});
+		// To avoid race conditions, only become async after updating the tree.
+		const notifyListeners = async () => {
+			// Folders can only be removed from disk after their contents.
+			await Promise.all(childPromises);
+			await listeners.onDelete({ path, item });
+		};
+		return notifyListeners();
 	}
 
 	public async updateAtPath(path: string, newItem: FolderItem, listeners: UpdateActionListener) {

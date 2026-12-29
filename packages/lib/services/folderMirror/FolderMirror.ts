@@ -19,6 +19,7 @@ import { itemDiffFields, resourceMetadataExtension } from './constants';
 import resourceToMetadataYml from './utils/resourceToMetadataYml';
 import Logger from '@joplin/utils/Logger';
 import fieldsMatch from './utils/fieldsMatch';
+import removeMirroredFolder from './utils/removeMirroredFolder';
 import MirrorContext, { ResourceFileHashes } from './eventHandlers/MirrorContext';
 import DatabaseEventHandler from './eventHandlers/DatabaseEventHandler';
 import FullSyncHandler from './eventHandlers/FullSyncHandler';
@@ -304,9 +305,14 @@ export default class {
 		this.modifyRemoteActions_ = {
 			onAdd: onRemoteAddOrUpdate,
 			onUpdate: onRemoteAddOrUpdate,
-			onDelete: async ({ path }): Promise<void> => {
+			onDelete: async ({ path, item }): Promise<void> => {
 				debugLogger.debug('remote.onDelete', path);
-				await shim.fsDriver().remove(join(baseFilePath, path));
+				const fullPath = join(baseFilePath, path);
+				if (isFolderItem(item)) {
+					await removeMirroredFolder(fullPath);
+				} else {
+					await shim.fsDriver().remove(fullPath);
+				}
 			},
 			onMove: async ({ fromPath, toPath })=> {
 				debugLogger.debug('remote.onMove', fromPath, '->', toPath);

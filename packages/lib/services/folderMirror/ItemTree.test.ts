@@ -1,6 +1,7 @@
 import { ModelType } from '../../BaseModel';
 import { FolderEntity } from '../database/types';
 import ItemTree, { noOpActionListeners } from './ItemTree';
+import { msleep } from '../../testing/test-utils';
 const { ALL_NOTES_FILTER_ID } = require('../../reserved-ids.js');
 
 
@@ -101,6 +102,30 @@ describe('ItemTree', () => {
 			['Test 5/Test 1/Test 2/Test 3', item3],
 			['Test 5/Test 1/Test 2/Test 3/Test 4.md', item4],
 		]);
+	});
+
+	test('should finish deleting the contents of a folder before the folder, even after moving it', async () => {
+		const tree = new ItemTree(baseItem);
+		await tree.addItemTo('', { title: 'Parent', id: '12345678901234567890123456789012', type_: ModelType.Folder }, noOpActionListeners);
+		await tree.addItemTo('', { title: 'Folder', id: '22345678901234567890123456789012', type_: ModelType.Folder }, noOpActionListeners);
+		await tree.addItemTo('Folder', { title: 'Subfolder', id: '32345678901234567890123456789012', type_: ModelType.Folder }, noOpActionListeners);
+		await tree.addItemTo('Folder/Subfolder', { title: 'Note', id: '42345678901234567890123456789012', type_: ModelType.Note }, noOpActionListeners);
+		await tree.move('Folder', 'Parent', noOpActionListeners);
+
+		const deletedPaths: string[] = [];
+		await tree.deleteAtPath('Parent', {
+			onDelete: async ({ path, item }) => {
+				// Notes take longer to delete
+				if (item.type_ === ModelType.Note) await msleep(10);
+				deletedPaths.push(path);
+			},
+		});
+
+		expect(deletedPaths).toHaveLength(4);
+		for (const [index, path] of deletedPaths.entries()) {
+			const remainingPaths = deletedPaths.slice(index + 1);
+			expect(remainingPaths.filter(remaining => remaining.startsWith(`${path}/`))).toEqual([]);
+		}
 	});
 
 	test('should delete all children when deleting a folder', async () => {

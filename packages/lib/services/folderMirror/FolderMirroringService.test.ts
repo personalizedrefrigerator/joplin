@@ -1202,6 +1202,40 @@ describe('FolderMirroringService', () => {
 		expect(await Note.load(child.id)).toMatchObject({ body: 'Child', parent_id: subfolder.id, deleted_time: 0 });
 	});
 
+	test.each([
+		{ label: 'moved to the trash', removeFolder: (id: string, _otherFolderId: string) => Folder.delete(id, { toTrash: true }) },
+		{ label: 'moved out of the mirrored folder', removeFolder: (id: string, otherFolderId: string) => Folder.save({ id, parent_id: otherFolderId }) },
+	])('should keep unsupported files when their folder is $label', async ({ removeFolder }) => {
+		const tempDir = await createTempDir();
+		const mirroredFolder = await Folder.save({ title: 'mirrored' });
+		const otherFolder = await Folder.save({ title: 'other' });
+		const folder = await Folder.save({ title: 'folder', parent_id: mirroredFolder.id });
+		const subfolder = await Folder.save({ title: 'subfolder', parent_id: folder.id });
+		await Note.save({ title: 'note', body: '', parent_id: subfolder.id });
+		const emptyFolder = await Folder.save({ title: 'empty', parent_id: folder.id });
+		await Note.save({ title: 'note', body: '', parent_id: emptyFolder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, mirroredFolder.id);
+		await createFilesFromPathRecord(tempDir, {
+			'folder/subfolder/photo.raw': 'Not mirrored',
+			// Created automatically by macOS. Should not prevent the folder from being removed.
+			'folder/empty/.DS_Store': '',
+		});
+
+		await removeFolder(folder.id, otherFolder.id);
+		await mirror.waitForIdle();
+
+		await verifyDirectoryMatches(tempDir, { 'folder/subfolder/photo.raw': 'Not mirrored' });
+		expect(await fs.pathExists(join(tempDir, 'folder', 'empty'))).toBe(false);
+
+		// Should not create new notebooks for the remaining folders
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'folder', '.folder.yml'));
+		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'folder', 'subfolder', '.folder.yml'));
+		await mirror.waitForIdle();
+		expect(await Folder.all({ fields: ['id'], includeDeleted: true })).toHaveLength(5);
+	});
+
 	test('should remove files without errors when the mirrored folder is deleted', async () => {
 		const tempDir = await createTempDir();
 		const mirroredFolder = await Folder.save({ title: 'mirrored' });
