@@ -8,6 +8,7 @@ import { noOpActionListeners } from '../ItemTree';
 import MirrorContext from './MirrorContext';
 import { FolderItem, isFolderItem, isNoteItem, isResourceItem } from '../types';
 import debugLogger from '../utils/debugLogger';
+import existsWithSameCase from '../utils/existsWithSameCase';
 import fieldsMatch from '../utils/fieldsMatch';
 import { folderInfoFileName } from '../utils/folderInfo';
 import statToItem from '../utils/statToItem';
@@ -27,6 +28,8 @@ const metadataPathToItemPath = (path: string) => {
 
 	return path;
 };
+
+const differsOnlyInCase = (path1: string, path2: string) => path1 !== path2 && path1.toLowerCase() === path2.toLowerCase();
 
 // Applies changes made in the mirrored directory to Joplin.
 export default class WatcherEventHandler {
@@ -48,6 +51,8 @@ export default class WatcherEventHandler {
 					debugLogger.debug('Unsupported file type', path);
 				} else if (event.type === DirectoryWatchEventType.Unlink) {
 					logger.warn(`Path ${path} was marked as unlinked, but still exists.`);
+				} else if (await this.isOldCase_(path, item)) {
+					debugLogger.debug('Ignoring event for old name', path);
 				} else {
 					await this.handleFileAddOrChange_(event.type, path, item);
 				}
@@ -91,12 +96,24 @@ export default class WatcherEventHandler {
 		return await statToItem(this.context_.baseFilePath, stat, this.context_.remoteTree);
 	}
 
+	// After changing only the case of a file's name, the watcher can also report its old name. Handling this as a move
+	// would undo the change and be reported again, causing an infinite loop.
+	private async isOldCase_(path: string, item: FolderItem) {
+		if (!item.id || !this.context_.remoteTree.hasId(item.id)) return false;
+
+		const knownPath = this.context_.remoteTree.pathFromId(item.id);
+		return differsOnlyInCase(path, knownPath) && !await existsWithSameCase(this.context_.baseFilePath, path);
+	}
+
 	// Checks whether the file at the ID's path (e.g. ./note.md) still has the same id.
-	private async fileOnDiskHasSameId_(id: string) {
+	private async fileOnDiskHasSameId_(id: string, newPath: string) {
 		if (!this.context_.remoteTree.hasId(id)) return false;
 
 		const knownPath = this.context_.remoteTree.pathFromId(id);
-		const exists = await shim.fsDriver().exists(join(this.context_.baseFilePath, knownPath));
+		// existsWithSameCase is slow in large folders, so only use it when necessary.
+		const exists = differsOnlyInCase(knownPath, newPath)
+			? await existsWithSameCase(this.context_.baseFilePath, knownPath)
+			: await shim.fsDriver().exists(join(this.context_.baseFilePath, knownPath));
 		return exists && (await this.loadItemFromDisk_(knownPath))?.id === id;
 	}
 
@@ -141,7 +158,7 @@ export default class WatcherEventHandler {
 			if (
 				remotePath !== path
 				// If a different item's file is now at the original path (e.g. two files were swapped), it must not be moved.
-				&& await this.fileOnDiskHasSameId_(item.id)
+				&& await this.fileOnDiskHasSameId_(item.id, path)
 			) {
 				writeToDisk = true;
 			}
@@ -191,7 +208,7 @@ export default class WatcherEventHandler {
 	private async handleFileAddOrChange_(eventType: DirectoryWatchEventType.Add|DirectoryWatchEventType.Change, path: string, item: FolderItem) {
 		const hasDifferentId = item.id && this.context_.remoteTree.hasPath(path) && this.context_.remoteTree.idAtPath(path) !== item.id;
 		if (hasDifferentId && !isFolderItem(item)) {
-			if (await this.fileOnDiskHasSameId_(item.id)) {
+			if (await this.fileOnDiskHasSameId_(item.id, path)) {
 				logger.warn(`Skipping ${path}: It has the same ID as ${this.context_.remoteTree.pathFromId(item.id)}. Was the file copied?`);
 				return;
 			}

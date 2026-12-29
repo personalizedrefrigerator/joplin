@@ -9,6 +9,7 @@ import BaseItem from '../../models/BaseItem';
 import Folder from '../../models/Folder';
 import createFilesFromPathRecord from '../../utils/pathRecord/createFilesFromPathRecord';
 import verifyDirectoryMatches from '../../utils/pathRecord/verifyDirectoryMatches';
+import directoryToPathRecord from '../../utils/pathRecord/directoryToPathRecord';
 import Resource from '../../models/Resource';
 import shim from '../../shim';
 import { mockDirectoryWatcher, mockNextSave, waitForNoteChange, waitForTestNoteToBeWritten } from './utils/test-utils';
@@ -1234,6 +1235,96 @@ describe('FolderMirroringService', () => {
 		watcher.emit(DirectoryWatchEventType.Unlink, join(tempDir, 'folder', 'subfolder', '.folder.yml'));
 		await mirror.waitForIdle();
 		expect(await Folder.all({ fields: ['id'], includeDeleted: true })).toHaveLength(5);
+	});
+
+	test.each([
+		{
+			label: 'renaming a note',
+			saveItem: (noteId: string, _folderId: string) => Note.save({ id: noteId, title: 'new' }),
+			expectedPath: 'new--1.md',
+		},
+		{
+			label: 'adding a note',
+			saveItem: (_noteId: string, _folderId: string) => Note.save({ title: 'new', parent_id: '' }),
+			expectedPath: 'new--1.md',
+		},
+		{
+			label: 'renaming a folder',
+			saveItem: (_noteId: string, folderId: string) => Folder.save({ id: folderId, title: 'new' }),
+			expectedPath: 'new--1/child.md',
+		},
+	])('$label should not replace files that have not been reported by the watcher', async ({ saveItem, expectedPath }) => {
+		const tempDir = await createTempDir();
+		const note = await Note.save({ title: 'note', body: '', parent_id: '' });
+		const folder = await Folder.save({ title: 'folder', parent_id: '' });
+		await Note.save({ title: 'child', body: '', parent_id: folder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		const newFiles = {
+			'new.md': 'New note',
+			'new/note in folder.md': 'New note in folder',
+			'new/photo.raw': 'Not mirrored',
+		};
+		await createFilesFromPathRecord(tempDir, newFiles);
+
+		await saveItem(note.id, folder.id);
+		await mirror.waitForIdle();
+
+		expect(await directoryToPathRecord(tempDir)).toMatchObject(newFiles);
+		expect(await fs.pathExists(join(tempDir, expectedPath))).toBe(true);
+
+		// The new files should still be added to Joplin
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'new.md'));
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'new'));
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'new', 'note in folder.md'));
+		await mirror.waitForIdle();
+		expect((await Note.all()).map(note => note.body)).toEqual(expect.arrayContaining(['New note', 'New note in folder']));
+		expect(await directoryToPathRecord(tempDir)).toMatchObject(newFiles);
+	});
+
+	test('should keep the content of notes and folders with titles that differ only in case', async () => {
+		const tempDir = await createTempDir();
+		const upperFolder = await Folder.save({ title: 'FOLDER', parent_id: '' });
+		const lowerFolder = await Folder.save({ title: 'folder', parent_id: '' });
+		await Note.save({ title: 'NOTE', body: 'Upper', parent_id: '' });
+		await Note.save({ title: 'note', body: 'Lower', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		for (const name of ['FOLDER', 'folder', 'NOTE.md', 'note.md']) {
+			watcher.emit(DirectoryWatchEventType.Add, join(tempDir, name));
+		}
+		await mirror.waitForIdle();
+
+		// Paths depend on whether the file system is case-sensitive
+		const fileContents = Object.values(await directoryToPathRecord(tempDir));
+		expect(fileContents).toHaveLength(4);
+		for (const expected of [upperFolder.id, lowerFolder.id, 'Upper', 'Lower']) {
+			expect(fileContents).toContainEqual(expect.stringContaining(expected));
+		}
+	});
+
+	test('should support changing only the case of a folder\'s title', async () => {
+		const tempDir = await createTempDir();
+		const folder = await Folder.save({ title: 'folder', parent_id: '' });
+		const note = await Note.save({ title: 'note', body: '', parent_id: folder.id });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await Folder.save({ id: folder.id, title: 'Folder' });
+		await mirror.waitForIdle();
+
+		// On macOS, the watcher also reports the old name. This should not undo the change.
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'folder'));
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'folder', 'note.md'));
+		await mirror.waitForIdle();
+
+		await verifyDirectoryMatches(tempDir, {
+			'Folder/.folder.yml': `title: Folder\nid: ${folder.id}\n`,
+			'Folder/note.md': `---\ntitle: note\nid: ${note.id}\n---\n\n`,
+		});
 	});
 
 	test('should remove files without errors when the mirrored folder is deleted', async () => {

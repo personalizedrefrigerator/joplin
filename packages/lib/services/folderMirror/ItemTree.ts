@@ -20,6 +20,8 @@ export interface MoveEvent {
 	fromPath: string;
 	toPath: string;
 	movedItem: FolderItem;
+	// True if a parent folder was moved, rather than the item itself
+	movedWithParent: boolean;
 }
 
 export interface DeleteEvent {
@@ -27,11 +29,23 @@ export interface DeleteEvent {
 	item: FolderItem;
 }
 
-export interface AddActionListener {
+export interface PathCheckEvent {
+	path: string;
+	item: FolderItem;
+	// Set when renaming an existing item
+	currentPath?: string;
+}
+
+interface PathCheckListener {
+	// Allows avoiding paths that are in use, but not by an item in the tree
+	isPathAvailable?(event: PathCheckEvent): Promise<boolean>;
+}
+
+export interface AddActionListener extends PathCheckListener {
 	onAdd(event: AddOrUpdateEvent): Promise<FolderItem|void>;
 }
 
-interface MoveActionListener {
+interface MoveActionListener extends PathCheckListener {
 	onMove(event: MoveEvent): Promise<void>;
 }
 
@@ -105,7 +119,7 @@ export default class ItemTree {
 		return this.getAtPath(path).id;
 	}
 
-	private getUniqueItemPathInParent(parentPath: string, item: FolderItem, allowPresentPaths: string[] = []) {
+	private async getUniqueItemPathInParent(parentPath: string, item: FolderItem, listeners: PathCheckListener, currentPath?: string) {
 		let baseName = encodeTitle(item.title);
 		let extension = '';
 		if (isNoteItem(item)) {
@@ -123,6 +137,12 @@ export default class ItemTree {
 			}
 		}
 
+		const isAvailable = async (path: string) => {
+			if (path === currentPath) return true;
+			if (this.hasPath(path)) return false;
+			return !listeners.isPathAvailable || await listeners.isPathAvailable({ path, item, currentPath });
+		};
+
 		let filename;
 		let path;
 		let counter = 0;
@@ -132,18 +152,18 @@ export default class ItemTree {
 			filename = `${baseName}${counter ? `--${counter}` : ''}${extension}`;
 			path = join(parentPath, filename);
 			counter++;
-		} while (this.hasPath(path) && !allowPresentPaths.includes(path));
+		} while (!await isAvailable(path));
 
 		return path;
 	}
 
-	public addItemTo(parentPath: string, item: FolderItem, listeners: AddActionListener): Promise<FolderItem> {
+	public async addItemTo(parentPath: string, item: FolderItem, listeners: AddActionListener): Promise<FolderItem> {
 		parentPath = normalize(parentPath);
 		if (!this.pathToItem_.has(parentPath)) {
 			throw new Error(`Can't add item ${item.id}:${item.title} to parent with path ${parentPath} -- parent is not present.`);
 		}
 
-		const path = this.getUniqueItemPathInParent(parentPath, item);
+		const path = await this.getUniqueItemPathInParent(parentPath, item, listeners);
 		return this.addItemAt(path, item, listeners);
 	}
 
@@ -198,7 +218,7 @@ export default class ItemTree {
 		type OnStabilizeCallback = ()=> Promise<void>;
 		const stabilizeCallbacks: OnStabilizeCallback[] = [];
 
-		const moveInternal = async (fromPath: string, toPath: string) => {
+		const moveInternal = async (fromPath: string, toPath: string, movedWithParent: boolean) => {
 			fromPath = normalize(fromPath);
 			toPath = normalize(toPath);
 			this.checkRep_();
@@ -210,7 +230,7 @@ export default class ItemTree {
 				toParentPath = dirname(toPath);
 			} else if (this.getAtPath(toPath).type_ === ModelType.Folder) {
 				toParentPath = toPath;
-				toPath = this.getUniqueItemPathInParent(toParentPath, item);
+				toPath = await this.getUniqueItemPathInParent(toParentPath, item, listeners);
 			} else {
 				throw new Error(`Cannot move item from ${fromPath} to ${toPath} -- cannot make item a child of a non-folder.`);
 			}
@@ -233,6 +253,7 @@ export default class ItemTree {
 				fromPath,
 				toPath,
 				movedItem: { ...item, parent_id: toParentId },
+				movedWithParent,
 			});
 
 			const canHaveChildren = item.type_ === ModelType.Folder;
@@ -242,7 +263,7 @@ export default class ItemTree {
 				for (const [path] of this.items()) {
 					if (path.startsWith(prefix) && path !== prefix) {
 						const childToPath = join(toPath, path.substring(prefix.length));
-						await moveInternal(path, childToPath);
+						await moveInternal(path, childToPath, true);
 					}
 				}
 			}
@@ -254,7 +275,7 @@ export default class ItemTree {
 			});
 		};
 
-		await moveInternal(baseFromPath, baseToPath);
+		await moveInternal(baseFromPath, baseToPath, false);
 
 		this.checkRep_();
 
@@ -333,7 +354,7 @@ export default class ItemTree {
 		const path = this.pathFromId(item.id);
 		if (!this.hasPath(dirname(path))) return null;
 
-		const titleBasedPath = this.getUniqueItemPathInParent(dirname(path), item, [path]);
+		const titleBasedPath = await this.getUniqueItemPathInParent(dirname(path), item, listeners, path);
 		if (path !== titleBasedPath) {
 			await this.move(path, titleBasedPath, listeners);
 			return titleBasedPath;

@@ -20,6 +20,7 @@ import resourceToMetadataYml from './utils/resourceToMetadataYml';
 import Logger from '@joplin/utils/Logger';
 import fieldsMatch from './utils/fieldsMatch';
 import removeMirroredFolder from './utils/removeMirroredFolder';
+import isPathAvailableOnDisk from './utils/isPathAvailableOnDisk';
 import MirrorContext, { ResourceFileHashes } from './eventHandlers/MirrorContext';
 import DatabaseEventHandler from './eventHandlers/DatabaseEventHandler';
 import FullSyncHandler from './eventHandlers/FullSyncHandler';
@@ -303,6 +304,7 @@ export default class {
 		};
 
 		this.modifyRemoteActions_ = {
+			isPathAvailable: event => isPathAvailableOnDisk(baseFilePath, event),
 			onAdd: onRemoteAddOrUpdate,
 			onUpdate: onRemoteAddOrUpdate,
 			onDelete: async ({ path, item }): Promise<void> => {
@@ -314,13 +316,14 @@ export default class {
 					await shim.fsDriver().remove(fullPath);
 				}
 			},
-			onMove: async ({ fromPath, toPath })=> {
+			onMove: async ({ fromPath, toPath, movedWithParent })=> {
+				// fsDriver.move is recursive
+				if (movedWithParent) return;
+
 				debugLogger.debug('remote.onMove', fromPath, '->', toPath);
 				const fullFromPath = join(baseFilePath, fromPath);
 				const fullToPath = join(baseFilePath, toPath);
 
-				// Because fsDriver.move is recursive, it may be the case that this item was already
-				// moved when a parent directory was.
 				const sourceExists = await shim.fsDriver().exists(fullFromPath);
 				if (!sourceExists && await shim.fsDriver().exists(fullToPath)) {
 					debugLogger.debug('remote.onMove/skip -- already done');
