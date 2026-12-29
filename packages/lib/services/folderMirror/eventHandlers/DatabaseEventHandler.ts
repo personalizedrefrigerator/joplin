@@ -95,9 +95,9 @@ export default class DatabaseEventHandler {
 	private async removeItem_(id: string) {
 		debugLogger.debug('onLocalItemDelete', id);
 
-		// The trees can't be used without their root. The notebook's contents are removed by their own events.
-		const isMirroredNotebook = this.context_.localTree.hasId(id) && this.context_.localTree.pathFromId(id) === '.';
-		if (isMirroredNotebook) return;
+		// The trees can't be used without their root. The folder's contents are removed by their own events.
+		const isMirroredFolder = this.context_.localTree.hasId(id) && this.context_.localTree.pathFromId(id) === '.';
+		if (isMirroredFolder) return;
 
 		// The item may have already been removed (e.g. with its parent folder)
 		if (this.context_.localTree.hasId(id)) {

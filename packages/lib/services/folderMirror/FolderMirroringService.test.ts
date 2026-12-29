@@ -1175,7 +1175,7 @@ describe('FolderMirroringService', () => {
 		await verifyDirectoryMatches(tempDir, {});
 	});
 
-	test('should remove files when items are moved out of the mirrored notebook', async () => {
+	test('should remove files when items are moved out of the mirrored folder', async () => {
 		const tempDir = await createTempDir();
 		const mirroredFolder = await Folder.save({ title: 'mirrored' });
 		const otherFolder = await Folder.save({ title: 'other' });
@@ -1202,7 +1202,7 @@ describe('FolderMirroringService', () => {
 		expect(await Note.load(child.id)).toMatchObject({ body: 'Child', parent_id: subfolder.id, deleted_time: 0 });
 	});
 
-	test('should remove files without errors when the mirrored notebook is deleted', async () => {
+	test('should remove files without errors when the mirrored folder is deleted', async () => {
 		const tempDir = await createTempDir();
 		const mirroredFolder = await Folder.save({ title: 'mirrored' });
 		const subfolder = await Folder.save({ title: 'subfolder', parent_id: mirroredFolder.id });

@@ -694,7 +694,7 @@ describe('FolderMirror.fullSync', () => {
 		expect((await Note.load(source.id)).body).toBe(`[link](:/${target.id})`);
 	});
 
-	test('should not add notes from disk to an unrelated notebook with the same title as their folder', async () => {
+	test('should not add notes from disk to an unrelated folder with the same title as their folder', async () => {
 		const tempDir = await createTempDir();
 		await createFilesFromPathRecord(tempDir, { 'work/onDisk.md': 'Test' });
 		const existingFolder = await Folder.save({ title: 'work', parent_id: '' });
