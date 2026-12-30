@@ -146,6 +146,12 @@ export default class {
 					logger.warn('Attempting to save a metadata file as a new local file. This is probably a mistake. Path:', event.path);
 				}
 
+				// The type isn't always known from the file's name. Set it first, since Resource.fullPath can depend on it.
+				if (!item.mime) {
+					const savedItem = isNew ? null : await Resource.load(item.id, { fields: ['mime'] });
+					item = { ...item, mime: savedItem?.mime || 'application/octet-stream' };
+				}
+
 				const toSave = pickFieldsToSave(item, previousItem);
 
 				// Remove filled properties

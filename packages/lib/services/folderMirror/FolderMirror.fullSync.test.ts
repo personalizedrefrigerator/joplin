@@ -790,4 +790,37 @@ describe('FolderMirror.fullSync', () => {
 			expect(await Note.load(note.id)).toMatchObject({ title, body: 'Test', parent_id: folder.id });
 		}
 	});
+
+	test.each([
+		{ filename: 'Makefile', mime: 'application/octet-stream' },
+		// Joplin can know a file's type, even if it can't be determined from the filename.
+		{ filename: 'test.unknown', mime: 'application/x-test' },
+	])('should not change the type of resources with an unknown file extension ($filename)', async ({ filename, mime }) => {
+		const sourcePath = join(await createTempDir(), filename);
+		await fs.writeFile(sourcePath, 'Test');
+		const resource = await shim.createResourceFromPath(sourcePath);
+		await Resource.save({ id: resource.id, mime });
+		await Note.save({ title: 'note', body: `[link](:/${resource.id})`, parent_id: '' });
+
+		const tempDir = await createTempDir();
+		for (let i = 0; i < 2; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			expect(await fs.readFile(join(tempDir, 'resources', filename), 'utf8')).toBe('Test');
+			const updatedResource = await Resource.load(resource.id);
+			expect(updatedResource).toMatchObject({ title: filename, mime });
+			expect(await fs.readFile(Resource.fullPath(updatedResource), 'utf8')).toBe('Test');
+		}
+	});
+
+	test.each(['Makefile', 'test.unknown'])('should add resources with an unknown file extension to Joplin (%s)', async (filename) => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, { [`resources/${filename}`]: 'Test' });
+
+		await new FolderMirror(tempDir, '').fullSync();
+
+		const resources = await Resource.all();
+		expect(resources).toMatchObject([{ mime: 'application/octet-stream' }]);
+		expect(await fs.readFile(Resource.fullPath(resources[0]), 'utf8')).toBe('Test');
+	});
 });

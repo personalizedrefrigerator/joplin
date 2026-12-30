@@ -13,13 +13,18 @@ const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntit
 	const filename = basename(resourcePath);
 	const extension = extname(resourcePath);
 	const result: ResourceEntity = {
-		mime: mimeFromFilename(filename),
 		filename,
 		title: filename.substring(0, filename.length - extension.length),
 		// Internally, file_extension should not have a leading ".". Otherwise, the dot will
 		// be repeated when saving.
 		file_extension: extension.replace(/^\./, ''),
 	};
+
+	// If unknown, omit the type to avoid replacing the type stored in Joplin (e.g. if detected from the file's content).
+	const mime = mimeFromFilename(filename);
+	if (mime) {
+		result.mime = mime;
+	}
 
 	if (!await shim.fsDriver().exists(metadataPath)) {
 		debugLogger.debug('Couldn\'t find metadata at path', metadataPath);

@@ -127,7 +127,7 @@ export default class ItemTree {
 		} else if (isResourceItem(item)) {
 			// Prefer filename and file_extension, when available.
 			extension = item.file_extension ?? extname(item.filename ?? '');
-			if (!extension.startsWith('.')) {
+			if (extension && !extension.startsWith('.')) {
 				extension = `.${extension}`;
 			}
 
