@@ -1850,6 +1850,8 @@ packages/lib/services/folderMirror/utils/folderInfo/index.js
 packages/lib/services/folderMirror/utils/folderInfo/loadFolderInfo.js
 packages/lib/services/folderMirror/utils/folderInfo/parseFolderIcon.js
 packages/lib/services/folderMirror/utils/folderInfo/writeFolderInfo.js
+packages/lib/services/folderMirror/utils/insertNoteId.test.js
+packages/lib/services/folderMirror/utils/insertNoteId.js
 packages/lib/services/folderMirror/utils/isHiddenPath.js
 packages/lib/services/folderMirror/utils/isPathAvailableOnDisk.js
 packages/lib/services/folderMirror/utils/keysMatch.js

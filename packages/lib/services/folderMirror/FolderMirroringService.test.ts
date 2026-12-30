@@ -688,6 +688,34 @@ describe('FolderMirroringService', () => {
 		expect(await fs.readFile(join(tempDir, 'resources', 'a-text-file.txt.metadata.yml'), 'utf8')).toBe(`title: a-text-file\nid: ${resource.id}\n`);
 	});
 
+	test.each(['test.txt', 'test.evil'])('should not duplicate a resource that was added while mirroring after restarting (%s)', async (filename) => {
+		const tempDir = await createTempDir();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await createFilesFromPathRecord(tempDir, {
+			[`resources/${filename}`]: 'Test',
+			'note.md': `[link](./resources/${filename})`,
+		});
+		await waitForTestNoteToBeWritten(tempDir);
+		await mirror.waitForIdle();
+
+		const [resource] = await Resource.all();
+		for (let i = 0; i < 2; i++) {
+			expect(await directoryToPathRecord(tempDir)).toMatchObject({
+				[`resources/${filename}`]: 'Test',
+				[`resources/${filename}.metadata.yml`]: `title: test\nid: ${resource.id}\n`,
+			});
+			expect(await Resource.all()).toMatchObject([{ id: resource.id }]);
+
+			await FolderMirroringService.instance().reset();
+			await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		}
+
+		expect((await fs.readdir(join(tempDir, 'resources'))).sort()).toEqual([filename, `${filename}.metadata.yml`]);
+		const linkedIds = await Note.linkedResourceIds((await Note.all())[0].body);
+		expect(linkedIds).toEqual([resource.id]);
+	});
+
 	test('should add .bin to a potentially harmful file when its content is changed in Joplin', async () => {
 		const tempDir = await createTempDir();
 		await createFilesFromPathRecord(tempDir, {

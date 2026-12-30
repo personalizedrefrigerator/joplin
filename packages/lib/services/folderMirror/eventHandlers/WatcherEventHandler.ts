@@ -170,6 +170,11 @@ export default class WatcherEventHandler {
 			await this.context_.remoteTree.processItem(path, item, noOpActionListeners);
 		}
 
+		// Without a metadata file, the next full sync would handle the resource as new, since its ID would be unknown.
+		if (isResourceItem(item) && !await shim.fsDriver().exists(join(this.context_.baseFilePath, `${path}${resourceMetadataExtension}`))) {
+			await this.context_.remoteTree.updateAtPath(path, item, this.context_.modifyRemoteActions);
+		}
+
 		debugLogger.groupEnd();
 	}
 
