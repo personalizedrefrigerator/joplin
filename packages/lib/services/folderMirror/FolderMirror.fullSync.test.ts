@@ -9,6 +9,7 @@ import directoryToPathRecord from '../../utils/pathRecord/directoryToPathRecord'
 import * as fs from 'fs-extra';
 import shim from '../../shim';
 import Resource from '../../models/Resource';
+import Setting from '../../models/Setting';
 const { ALL_NOTES_FILTER_ID } = require('../../reserved-ids.js');
 
 describe('FolderMirror.fullSync', () => {
@@ -800,10 +801,10 @@ describe('FolderMirror.fullSync', () => {
 	});
 
 	test.each([
-		{ filename: 'Makefile', mime: 'application/octet-stream' },
+		{ filename: 'Makefile', expectedName: 'Makefile', mime: 'application/octet-stream' },
 		// Joplin can know a file's type, even if it can't be determined from the filename.
-		{ filename: 'test.unknown', mime: 'application/x-test' },
-	])('should not change the type of resources with an unknown file extension ($filename)', async ({ filename, mime }) => {
+		{ filename: 'test.unknown', expectedName: 'test.unknown.bin', mime: 'application/x-test' },
+	])('should not change the type of resources with an unknown file extension ($filename)', async ({ filename, expectedName, mime }) => {
 		const sourcePath = join(await createTempDir(), filename);
 		await fs.writeFile(sourcePath, 'Test');
 		const resource = await shim.createResourceFromPath(sourcePath);
@@ -814,7 +815,7 @@ describe('FolderMirror.fullSync', () => {
 		for (let i = 0; i < 2; i++) {
 			await new FolderMirror(tempDir, '').fullSync();
 
-			expect(await fs.readFile(join(tempDir, 'resources', filename), 'utf8')).toBe('Test');
+			expect(await fs.readFile(join(tempDir, 'resources', expectedName), 'utf8')).toBe('Test');
 			const updatedResource = await Resource.load(resource.id);
 			expect(updatedResource).toMatchObject({ title: filename, mime });
 			expect(await fs.readFile(Resource.fullPath(updatedResource), 'utf8')).toBe('Test');
@@ -858,6 +859,93 @@ describe('FolderMirror.fullSync', () => {
 				`parent/mirror/resources/${expectedName}.metadata.yml`,
 			]);
 			expect(await fs.readFile(Resource.fullPath(await Resource.load(resource.id)), 'utf8')).toBe('Test');
+		}
+	});
+
+	test.each([
+		{ filename: 'setup.exe', expectedName: 'setup.exe.bin' },
+		{ filename: 'setup.EXE', expectedName: 'setup.EXE.bin' },
+		{ filename: 'report.pdf.exe', expectedName: 'report.pdf.exe.bin' },
+		// Windows ignores trailing dots
+		{ filename: 'setup.exe.', expectedName: 'setup.exe..bin' },
+		{ filename: 'a.metadata.yml', expectedName: 'a.metadata.yml.bin' },
+		{ filename: 'firmware.bin', expectedName: 'firmware.bin' },
+		{ filename: 'setup.exe.bin', expectedName: 'setup.exe.bin' },
+		{ filename: 'report.pdf', expectedName: 'report.pdf' },
+	])('should add .bin to the names of potentially harmful resources from Joplin (filename: "$filename")', async ({ filename, expectedName }) => {
+		const sourcePath = join(await createTempDir(), filename);
+		await fs.writeFile(sourcePath, 'Test');
+		const { id } = await shim.createResourceFromPath(sourcePath);
+		await Resource.save({ id, filename });
+		const originalResource = await Resource.load(id);
+		await Note.save({ title: 'note', body: `[link](:/${id})`, parent_id: '' });
+
+		const tempDir = await createTempDir();
+		for (let i = 0; i < 3; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			expect((await fs.readdir(join(tempDir, 'resources'))).sort()).toEqual([expectedName, `${expectedName}.metadata.yml`]);
+			const resource = await Resource.load(id);
+			expect(resource).toMatchObject({ filename, title: originalResource.title, file_extension: originalResource.file_extension });
+			expect(await fs.readFile(Resource.fullPath(resource), 'utf8')).toBe('Test');
+			expect(await Note.loadByTitle('note')).toMatchObject({ body: `[link](:/${id})` });
+		}
+	});
+
+	test('should not add .bin to file types allowed by the user', async () => {
+		const createResource = async (filename: string) => {
+			const sourcePath = join(await createTempDir(), filename);
+			await fs.writeFile(sourcePath, 'Test');
+			const resource = await shim.createResourceFromPath(sourcePath);
+			await Note.save({ title: 'note', body: `[link](:/${resource.id})`, parent_id: '' });
+			return resource;
+		};
+		const resource1 = await createResource('before.exe');
+		const tempDir = await createTempDir();
+		await new FolderMirror(tempDir, '').fullSync();
+
+		Setting.setValue('linking.extraAllowedExtensions', ['.exe']);
+		const resource2 = await createResource('after.exe');
+
+		for (let i = 0; i < 2; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			const files = await fs.readdir(join(tempDir, 'resources'));
+			expect(files.filter(name => !name.endsWith('.metadata.yml')).sort()).toEqual(['after.exe', 'before.exe.bin']);
+			// Should still use the original extension in Joplin
+			expect(await Resource.load(resource1.id)).toMatchObject({ file_extension: 'exe' });
+			expect(await Resource.load(resource2.id)).toMatchObject({ file_extension: 'exe' });
+		}
+	});
+
+	test('should only add .bin to a file from disk if its content is changed in Joplin', async () => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, {
+			'resources/tool.exe': 'From disk',
+			'note.md': '[link](./resources/tool.exe)',
+		});
+
+		for (let i = 0; i < 3; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+			expect((await fs.readdir(join(tempDir, 'resources'))).sort()).toEqual(['tool.exe', 'tool.exe.metadata.yml']);
+
+			// Changes to other properties are safe
+			const [resource] = await Resource.all();
+			await Resource.save({ id: resource.id, title: `Title ${i}` });
+		}
+
+		const [resource] = await Resource.all();
+		await fs.writeFile(Resource.fullPath(resource), 'From Joplin');
+		await Resource.save({ id: resource.id, blob_updated_time: Date.now() });
+
+		for (let i = 0; i < 2; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			const files = await directoryToPathRecord(tempDir);
+			expect(Object.keys(files).sort()).toEqual(['note.md', 'resources/tool.exe.bin', 'resources/tool.exe.bin.metadata.yml']);
+			expect(files['resources/tool.exe.bin']).toBe('From Joplin');
+			expect(files['note.md']).toContain('[link](./resources/tool.exe.bin)');
+			expect(await Resource.all()).toMatchObject([{ id: resource.id, file_extension: 'exe' }]);
 		}
 	});
 

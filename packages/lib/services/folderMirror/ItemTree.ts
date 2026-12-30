@@ -6,6 +6,7 @@ import time from '../../time';
 import { LinkTrackerWrapper } from './LinkTracker';
 import debugLogger from './utils/debugLogger';
 import encodeTitle, { encodeCharacter } from './utils/encodeTitle';
+import needsBinExtension from './utils/needsBinExtension';
 
 export interface AddOrUpdateEvent {
 	path: string;
@@ -119,7 +120,7 @@ export default class ItemTree {
 		return this.getAtPath(path).id;
 	}
 
-	private async getUniqueItemPathInParent(parentPath: string, item: FolderItem, listeners: PathCheckListener, currentPath?: string) {
+	public async getUniqueItemPathInParent(parentPath: string, item: FolderItem, listeners: PathCheckListener, currentPath?: string) {
 		let baseName = encodeTitle(item.title) || 'Untitled';
 		let extension = '';
 		if (isNoteItem(item)) {
@@ -154,6 +155,9 @@ export default class ItemTree {
 			// - Security: A resource's `filename` can come from another user, and must not be able to move the item into a different folder.
 			filename = filename.replace(/^\.|[\\/]/g, encodeCharacter);
 			path = join(parentPath, filename);
+			if (isResourceItem(item) && path !== currentPath && needsBinExtension(filename)) {
+				path = `${path}.bin`;
+			}
 			counter++;
 		} while (!await isAvailable(path));
 
@@ -346,7 +350,8 @@ export default class ItemTree {
 
 		const updatedItem = await listeners.onUpdate({ path, item: newItem, previousItem: existingItem });
 		if (updatedItem) {
-			this.pathToItem_.set(path, updatedItem);
+			// The listener may have moved the item
+			this.pathToItem_.set(this.pathFromId(updatedItem.id), updatedItem);
 			await this.linkTracker?.onItemUpdate(updatedItem);
 			this.checkRep_();
 		}

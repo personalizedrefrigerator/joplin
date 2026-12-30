@@ -7,12 +7,8 @@ import debugLogger from './debugLogger';
 import isItemId from '../../../models/utils/isItemId';
 import { fromFilename as mimeFromFilename } from '../../../mime-utils';
 
-
-const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntity> => {
-	const metadataPath = `${resourcePath}${resourceMetadataExtension}`;
-
-	const filename = basename(resourcePath);
-	const extension = extname(resourcePath);
+const metadataFromFilename = (filename: string) => {
+	const extension = extname(filename);
 	const result: ResourceEntity = {
 		filename,
 		title: filename.substring(0, filename.length - extension.length),
@@ -26,10 +22,16 @@ const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntit
 	if (mime) {
 		result.mime = mime;
 	}
+	return result;
+};
+
+const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntity> => {
+	const metadataPath = `${resourcePath}${resourceMetadataExtension}`;
+	let filename = basename(resourcePath);
 
 	if (!await shim.fsDriver().exists(metadataPath)) {
 		debugLogger.debug('Couldn\'t find metadata at path', metadataPath);
-		return result;
+		return metadataFromFilename(filename);
 	}
 
 	const metadataString = await shim.fsDriver().readFile(metadataPath, 'utf8');
@@ -41,6 +43,12 @@ const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntit
 	if (!('id' in metadata) || typeof metadata.id !== 'string') {
 		throw new Error('Expected metadata.id to be a string');
 	}
+
+	// See needsBinExtension
+	if ('file_extension' in metadata && filename.endsWith(`.${metadata.file_extension}.bin`)) {
+		filename = filename.substring(0, filename.length - '.bin'.length);
+	}
+	const result = metadataFromFilename(filename);
 
 	if (isItemId(metadata.id)) {
 		result.id = metadata.id;

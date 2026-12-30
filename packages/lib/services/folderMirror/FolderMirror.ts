@@ -5,7 +5,7 @@ import Note from '../../models/Note';
 import shim from '../../shim';
 import { serialize } from '../../utils/frontMatter';
 import { NoteEntity } from '../database/types';
-import { join } from 'path';
+import { basename, dirname, join } from 'path';
 import writeFolderInfo from './utils/folderInfo/writeFolderInfo';
 import { FolderItem, ResourceItem, isFolderItem, isNoteItem, isResourceItem } from './types';
 import ItemTree, { ActionListeners, AddOrUpdateEvent, noOpActionListeners } from './ItemTree';
@@ -21,6 +21,7 @@ import Logger from '@joplin/utils/Logger';
 import fieldsMatch from './utils/fieldsMatch';
 import removeMirroredFolder from './utils/removeMirroredFolder';
 import isPathAvailableOnDisk from './utils/isPathAvailableOnDisk';
+import needsBinExtension from './utils/needsBinExtension';
 import MirrorContext, { ResourceFileHashes } from './eventHandlers/MirrorContext';
 import DatabaseEventHandler from './eventHandlers/DatabaseEventHandler';
 import FullSyncHandler from './eventHandlers/FullSyncHandler';
@@ -250,6 +251,11 @@ export default class {
 			},
 		});
 
+		const writeResourceMetadata = async (path: string, item: FolderItem) => {
+			const metadata = resourceToMetadataYml(item, basename(path));
+			await shim.fsDriver().writeFile(`${join(baseFilePath, path)}${resourceMetadataExtension}`, metadata, 'utf8');
+		};
+
 		const onRemoteAddOrUpdate = async ({ path, item }: AddOrUpdateEvent) => {
 			debugLogger.debug('remote.update', path);
 
@@ -280,26 +286,37 @@ export default class {
 					throw new Error('Unsupported path. The .metadata.yml extension is reserved for resource metadata');
 				}
 
+				const internalSourcePath = Resource.fullPath(item, false);
+				if (!await shim.fsDriver().exists(internalSourcePath)) {
+					logger.warn(`Unable to copy resource from internal for item ${item.id}.`);
+					await writeResourceMetadata(path, item);
+					return item;
+				}
+
+				const hash = await shim.fsDriver().md5File(internalSourcePath);
+				const mirroredFileExists = await shim.fsDriver().exists(fullPath);
+				// If Joplin's copy hasn't changed since the last read or write, the mirrored file may be newer.
+				const changedInJoplin = hash !== this.resourceFileHashes_.get(item.id);
+				const shouldCopyContent = !mirroredFileExists || (changedInJoplin && hash !== await shim.fsDriver().md5File(fullPath));
+
+				let targetPath = path;
+				if (shouldCopyContent && needsBinExtension(basename(path))) {
+					// Security: The file was trusted with its old content. The new content could come from another user.
+					targetPath = await this.remoteTree_.getUniqueItemPathInParent(dirname(path), item, this.modifyRemoteActions_);
+					await this.remoteTree_.move(path, targetPath, mirroredFileExists ? this.modifyRemoteActions_ : noOpActionListeners);
+				}
+
 				// IMPORTANT: Write the metadata first. When writing the resource triggers the file watcher,
 				//            this allows the item ID to be found.
 				// TODO: Remove this workaround & fix the underlying issue.
-				const metadata = resourceToMetadataYml(item);
-				await shim.fsDriver().writeFile(`${fullPath}${resourceMetadataExtension}`, metadata, 'utf8');
+				await writeResourceMetadata(targetPath, item);
 
-				const internalSourcePath = Resource.fullPath(item, false);
-				debugLogger.debug('remote.update/copy resource', path, 'from', internalSourcePath, 'to', fullPath, 'id', item.id);
-				if (!await shim.fsDriver().exists(internalSourcePath)) {
-					logger.warn(`Unable to copy resource from internal for item ${item.id}.`);
-				} else {
-					const hash = await shim.fsDriver().md5File(internalSourcePath);
-					// If Joplin's copy hasn't changed since the last read or write, the mirrored file may be newer.
-					const changedInJoplin = hash !== this.resourceFileHashes_.get(item.id);
-					if (changedInJoplin || !await shim.fsDriver().exists(fullPath)) {
-						await shim.fsDriver().copy(internalSourcePath, fullPath);
-						// Only update the hash after copying: If copying fails, the file still has its old content.
-						this.resourceFileHashes_.set(item.id, hash);
-					}
+				if (shouldCopyContent) {
+					debugLogger.debug('remote.update/copy resource', path, 'from', internalSourcePath, 'to', targetPath, 'id', item.id);
+					await shim.fsDriver().copy(internalSourcePath, join(baseFilePath, targetPath));
 				}
+				// Only update the hash after copying: If copying fails, the file still has its old content.
+				this.resourceFileHashes_.set(item.id, hash);
 			} else {
 				throw new Error(`Cannot handle item with type ${item.type_}`);
 			}
@@ -319,7 +336,7 @@ export default class {
 					await shim.fsDriver().remove(fullPath);
 				}
 			},
-			onMove: async ({ fromPath, toPath, movedWithParent })=> {
+			onMove: async ({ fromPath, toPath, movedItem, movedWithParent })=> {
 				// fsDriver.move is recursive
 				if (movedWithParent) return;
 
@@ -333,6 +350,14 @@ export default class {
 				} else {
 					if (!sourceExists) {
 						throw new Error(`Cannot move -- neither source nor destination exists. Incorrect toPath? ${toPath}`);
+					} else if (isResourceItem(movedItem)) {
+						// Without its metadata, the file would be handled as a new resource.
+						const fromMetadataPath = `${fullFromPath}${resourceMetadataExtension}`;
+						if (await shim.fsDriver().exists(fromMetadataPath)) {
+							await shim.fsDriver().move(fromMetadataPath, `${fullToPath}${resourceMetadataExtension}`);
+						}
+						await writeResourceMetadata(toPath, movedItem);
+						await shim.fsDriver().move(fullFromPath, fullToPath);
 					} else {
 						await shim.fsDriver().move(fullFromPath, fullToPath);
 					}

@@ -688,6 +688,43 @@ describe('FolderMirroringService', () => {
 		expect(await fs.readFile(join(tempDir, 'resources', 'a-text-file.txt.metadata.yml'), 'utf8')).toBe(`title: a-text-file\nid: ${resource.id}\n`);
 	});
 
+	test('should add .bin to a potentially harmful file when its content is changed in Joplin', async () => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, {
+			'note.md': '[link](./resources/tool.exe)',
+			'resources/tool.exe': 'From disk',
+		});
+
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+		await waitForTestNoteToBeWritten(tempDir);
+		await mirror.waitForIdle();
+
+		const [resource] = await Resource.all();
+		await fs.writeFile(Resource.fullPath(resource), 'From Joplin');
+		await Resource.save({ ...resource, blob_updated_time: Date.now() });
+
+		await waitForTestNoteToBeWritten(tempDir);
+		await mirror.waitForIdle();
+
+		const files = await directoryToPathRecord(tempDir);
+		expect(Object.keys(files).sort()).toEqual(['note.md', 'resources/tool.exe.bin', 'resources/tool.exe.bin.metadata.yml']);
+		expect(files['resources/tool.exe.bin']).toBe('From Joplin');
+		expect(files['note.md']).toContain('[link](./resources/tool.exe.bin)');
+		expect(await Resource.all()).toMatchObject([{ id: resource.id, file_extension: 'exe' }]);
+		expect(await Note.loadByTitle('note')).toMatchObject({ body: `[link](:/${resource.id})` });
+	});
+
+	test.each(['renamed.txt', 'Resource.txt'])('should keep the metadata of a resource when renamed in Joplin (to %s)', async (newName) => {
+		const { id, tempDir, mirror } = await mirrorTestResource();
+
+		await Resource.save({ id, title: newName, filename: newName });
+		await waitForTestNoteToBeWritten(tempDir);
+		await mirror.waitForIdle();
+
+		expect((await fs.readdir(join(tempDir, 'resources'))).sort()).toEqual([newName, `${newName}.metadata.yml`]);
+		expect(await fs.readFile(join(tempDir, 'resources', `${newName}.metadata.yml`), 'utf8')).toBe(`title: ${newName}\nid: ${id}\n`);
+	});
+
 	test.each([
 		{ hasParent: false },
 		// Previously, the resources directory could be deleted as "moved to a different parent"
