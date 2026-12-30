@@ -35,7 +35,8 @@ const getNoteMd = async (note: NoteEntity) => {
 	// const tagIds = [];//noteTags.filter(nt => nt.note_id === note.id).map(nt => nt.tag_id);
 	const tagTitles: string[] = [];// tags.filter(t => tagIds.includes(t.id)).map(t => t.title);
 
-	const toSave = { ...note };
+	// Note.filter: When loaded from a file, latitude/longitude/altitude are numbers, which can't be serialized.
+	const toSave: NoteEntity = Note.filter(note);
 
 	// Avoid including extra metadata TODO
 	delete toSave.user_created_time;

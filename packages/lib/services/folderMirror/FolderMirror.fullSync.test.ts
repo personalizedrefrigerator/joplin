@@ -949,6 +949,25 @@ describe('FolderMirror.fullSync', () => {
 		}
 	});
 
+	test.each([
+		{ label: 'full location', location: 'latitude: 47.67399310\nlongitude: -122.12150910\naltitude: 0.0000\n' },
+		{ label: 'latitude only', location: 'latitude: 47.67399310\n' },
+	])('should support updating files that include a location ($label)', async ({ location }) => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, {
+			'note.md': `---\ntitle: note\n${location}---\n\nTest`,
+		});
+
+		// Writes the new note's ID to the file
+		await new FolderMirror(tempDir, '').fullSync();
+
+		const note = await Note.loadByTitle('note');
+		expect(note).toMatchObject({ body: 'Test', latitude: '47.67399310' });
+		expect(await directoryToPathRecord(tempDir)).toEqual({
+			'note.md': `---\ntitle: note\nid: ${note.id}\n${location}---\n\nTest`,
+		});
+	});
+
 	test('should not mix up the content of resources with the same name', async () => {
 		const sourcePath = join(await createTempDir(), 'test.txt');
 		await fs.writeFile(sourcePath, 'From Joplin');
