@@ -749,4 +749,45 @@ describe('FolderMirror.fullSync', () => {
 			expect(await Note.load(notes[index].id)).toMatchObject({ parent_id: folder.id });
 		}
 	});
+
+	test('should ignore hidden files and folders', async () => {
+		const hiddenFiles = {
+			'.git/config': 'Not mirrored',
+			'.git/note.md': 'Not mirrored',
+			'folder/.hidden.md': 'Not mirrored',
+			'folder/.hidden/subfolder/note.md': 'Not mirrored',
+			'resources/.DS_Store': 'Not mirrored',
+		};
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, { ...hiddenFiles, 'folder/note.md': 'Mirrored' });
+
+		await new FolderMirror(tempDir, '').fullSync();
+
+		expect(await Folder.all()).toMatchObject([{ title: 'folder' }]);
+		expect(await Note.all()).toMatchObject([{ title: 'note', body: 'Mirrored' }]);
+		expect(await Resource.all()).toEqual([]);
+		const files = await directoryToPathRecord(tempDir);
+		expect(files).toMatchObject(hiddenFiles);
+		expect(Object.keys(files).sort()).toEqual([...Object.keys(hiddenFiles), 'folder/.folder.yml', 'folder/note.md'].sort());
+	});
+
+	test.each([
+		{ title: '.a', expectedName: '%2ea' },
+		{ title: '', expectedName: 'Untitled' },
+	])('should not create hidden files for items with the title "$title"', async ({ title, expectedName }) => {
+		const folder = await Folder.save({ title, parent_id: '' });
+		const note = await Note.save({ title, body: 'Test', parent_id: folder.id });
+
+		const tempDir = await createTempDir();
+		for (let i = 0; i < 3; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			expect(Object.keys(await directoryToPathRecord(tempDir)).sort()).toEqual([
+				`${expectedName}/.folder.yml`,
+				`${expectedName}/${expectedName}.md`,
+			].sort());
+			expect(await Folder.load(folder.id)).toMatchObject({ title });
+			expect(await Note.load(note.id)).toMatchObject({ title, body: 'Test', parent_id: folder.id });
+		}
+	});
 });

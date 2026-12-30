@@ -120,7 +120,7 @@ export default class ItemTree {
 	}
 
 	private async getUniqueItemPathInParent(parentPath: string, item: FolderItem, listeners: PathCheckListener, currentPath?: string) {
-		let baseName = encodeTitle(item.title);
+		let baseName = encodeTitle(item.title) || 'Untitled';
 		let extension = '';
 		if (isNoteItem(item)) {
 			extension = '.md';
@@ -150,6 +150,8 @@ export default class ItemTree {
 			// Duplicated items are given a --1, --2, --3 suffix. This is chosen over
 			// (1), (2), (3), because the latter make markdown link parsing more difficult.
 			filename = `${baseName}${counter ? `--${counter}` : ''}${extension}`;
+			// Hidden files are ignored when loading items from disk.
+			filename = filename.replace(/^\./, '%2e');
 			path = join(parentPath, filename);
 			counter++;
 		} while (!await isAvailable(path));

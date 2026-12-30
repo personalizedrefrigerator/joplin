@@ -1283,6 +1283,26 @@ describe('FolderMirroringService', () => {
 		expect(await directoryToPathRecord(tempDir)).toMatchObject(newFiles);
 	});
 
+	test('should ignore changes to hidden files in subfolders', async () => {
+		const tempDir = await createTempDir();
+		const folder = await Folder.save({ title: 'folder', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await createFilesFromPathRecord(tempDir, {
+			'folder/.git/note.md': 'Not mirrored',
+			'folder/.hidden.md': 'Not mirrored',
+		});
+		for (const path of ['folder/.git', 'folder/.git/note.md', 'folder/.hidden.md']) {
+			watcher.emit(DirectoryWatchEventType.Add, join(tempDir, path));
+		}
+		await mirror.waitForIdle();
+
+		expect(await Folder.all()).toMatchObject([{ id: folder.id }]);
+		expect(await Note.all()).toEqual([]);
+	});
+
 	test('should keep the content of notes and folders with titles that differ only in case', async () => {
 		const tempDir = await createTempDir();
 		const upperFolder = await Folder.save({ title: 'FOLDER', parent_id: '' });

@@ -118,7 +118,7 @@ export default class WatcherEventHandler {
 	}
 
 	private async handleFileAdd_(path: string, item?: FolderItem) {
-		if (path.startsWith('.')) return;
+		if (path === '.') return;
 
 		item ??= await this.loadItemFromDisk_(path);
 		if (!item) return; // Unsupported

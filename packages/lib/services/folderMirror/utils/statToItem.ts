@@ -10,10 +10,13 @@ import Note from '../../../models/Note';
 import { Stat } from '../../../fs-driver-base';
 import ItemTree from '../ItemTree';
 import { resourceMetadataExtension, resourcesDirItem, resourcesDirName } from '../constants';
+import isHiddenPath from './isHiddenPath';
 import loadResourceMetadata from './loadResourceMetadata';
 import { normalizeLineEndings, stripBom } from '../../../string-utils';
 
 const statToItem = async (baseFolderPath: string, stat: Stat, remoteTree: ItemTree): Promise<FolderItem|null> => {
+	if (isHiddenPath(stat.path)) return null;
+
 	const base: FolderItem = {
 		updated_time: stat.mtime.getTime(),
 	};
@@ -85,8 +88,8 @@ const statToItem = async (baseFolderPath: string, stat: Stat, remoteTree: ItemTr
 			...metadata,
 
 			// Use || to handle the case where the title is empty, which can happen for empty
-			// frontmatter.
-			title: metadata.title || basename(stat.path, extension),
+			// frontmatter. If the file has an ID, it was written by the mirror and the note's title is empty.
+			title: metadata.title || (metadata.id ? '' : basename(stat.path, extension)),
 			body: await Note.replaceResourceExternalToInternalLinks(metadata.body ?? ''),
 
 			type_: ModelType.Note,
