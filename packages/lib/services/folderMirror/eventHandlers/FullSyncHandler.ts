@@ -1,6 +1,8 @@
 import { ModelType } from '../../../BaseModel';
 import Folder, { FolderEntityWithChildren } from '../../../models/Folder';
 import Note from '../../../models/Note';
+import NoteResource from '../../../models/NoteResource';
+import Resource from '../../../models/Resource';
 import { ResourceEntity } from '../../database/types';
 import { resourcesDirItem, resourcesDirName } from '../constants';
 import { noOpActionListeners } from '../ItemTree';
@@ -34,6 +36,7 @@ export default class FullSyncHandler {
 		debugLogger.debug('built local tree. Building remote:');
 
 		await this.buildRemoteTree_();
+		await this.addUnusedResourcesToLocalTree_();
 		await this.mergeTrees_();
 
 		debugLogger.groupEnd();
@@ -121,6 +124,21 @@ export default class FullSyncHandler {
 			await this.context_.remoteTree.updateAtPath(path, item, this.context_.modifyRemoteActions);
 		}
 		debugLogger.debug('built remote tree', generatedIds.length, 'new IDs');
+	}
+
+	// mergeTrees removes files from disk if their item exists, but isn't in the local tree. Resources that were added to the
+	// mirrored directory, but aren't linked to by a note, must not be removed.
+	private async addUnusedResourcesToLocalTree_() {
+		for (const [, { id, type_ }] of this.context_.remoteTree.items()) {
+			if (type_ !== ModelType.Resource || this.context_.localTree.hasId(id)) continue;
+
+			// Mirrored notes can be ignored: The local tree already includes the resources that they use.
+			const noteIds = await NoteResource.associatedNoteIds(id);
+			const usedOutsideMirror = noteIds.some(noteId => !this.context_.localTree.hasId(noteId));
+			if (!usedOutsideMirror && await Resource.load(id, { fields: ['id'] })) {
+				await addNewLocalResource(this.context_, id, false);
+			}
+		}
 	}
 
 	private async mergeTrees_() {

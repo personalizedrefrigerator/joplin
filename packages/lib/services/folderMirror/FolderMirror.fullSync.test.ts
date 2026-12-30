@@ -10,6 +10,7 @@ import * as fs from 'fs-extra';
 import shim from '../../shim';
 import Resource from '../../models/Resource';
 import Setting from '../../models/Setting';
+import ResourceService from '../ResourceService';
 const { ALL_NOTES_FILTER_ID } = require('../../reserved-ids.js');
 
 describe('FolderMirror.fullSync', () => {
@@ -966,6 +967,42 @@ describe('FolderMirror.fullSync', () => {
 		expect(await directoryToPathRecord(tempDir)).toEqual({
 			'note.md': `---\ntitle: note\nid: ${note.id}\n${location}---\n\nTest`,
 		});
+	});
+
+	test('should not remove unused resources from disk', async () => {
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, { 'resources/test.txt': 'Test' });
+
+		for (let i = 0; i < 3; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			const resources = await Resource.all();
+			expect(resources).toHaveLength(1);
+			expect(await directoryToPathRecord(tempDir)).toEqual({
+				'resources/test.txt': 'Test',
+				'resources/test.txt.metadata.yml': `title: test\nid: ${resources[0].id}\n`,
+			});
+		}
+	});
+
+	test('should remove resources from disk when only used by notes outside of the mirrored folder', async () => {
+		const mirroredFolder = await Folder.save({ title: 'mirrored' });
+		const otherFolder = await Folder.save({ title: 'other' });
+		const sourcePath = join(await createTempDir(), 'test.txt');
+		await fs.writeFile(sourcePath, 'Test');
+		const { id } = await shim.createResourceFromPath(sourcePath);
+		const note = await Note.save({ title: 'note', body: `[link](:/${id})`, parent_id: mirroredFolder.id });
+
+		const tempDir = await createTempDir();
+		await new FolderMirror(tempDir, mirroredFolder.id).fullSync();
+		expect(await fs.readdir(join(tempDir, 'resources'))).toContain('test.txt');
+
+		await Note.save({ id: note.id, parent_id: otherFolder.id });
+		await ResourceService.instance().indexNoteResources();
+		await new FolderMirror(tempDir, mirroredFolder.id).fullSync();
+
+		expect(await fs.readdir(join(tempDir, 'resources'))).not.toContain('test.txt');
+		expect(await fs.readFile(Resource.fullPath(await Resource.load(id)), 'utf8')).toBe('Test');
 	});
 
 	test('should not mix up the content of resources with the same name', async () => {
