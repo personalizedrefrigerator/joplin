@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const sha512 = require('js-sha512');
+const { supportedPlatformsAssetName } = require('./tools/supportedPlatformsAssetName');
 const distDirName = 'dist';
 const distPath = path.join(__dirname, distDirName);
 
@@ -34,13 +35,13 @@ const generateChecksumFile = () => {
 	return [sha512FilePath, sha512sumFilePath];
 };
 
-// Read by the updater to avoid offering releases that can't run on the user's system. Every release
-// runner publishes it, so that it's present even if one runner fails: electron-builder replaces the
-// asset if it was already uploaded.
 const copySupportedPlatformsFile = () => {
-	const fileName = 'supported-platforms.json';
-	const outputPath = path.join(distPath, fileName);
-	fs.copyFileSync(path.join(__dirname, fileName), outputPath);
+	// Note: Intentionally copied/uploaded on all platforms so that it's uploaded even if
+	// one build runner fails.
+	const sourcePath = path.join(__dirname, 'supported-platforms.json');
+	const platforms = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
+	const outputPath = path.join(distPath, supportedPlatformsAssetName(platforms));
+	fs.copyFileSync(sourcePath, outputPath);
 	return [outputPath];
 };
 
