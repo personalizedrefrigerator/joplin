@@ -1855,6 +1855,7 @@ packages/lib/services/folderMirror/utils/isPathAvailableOnDisk.js
 packages/lib/services/folderMirror/utils/keysMatch.js
 packages/lib/services/folderMirror/utils/loadResourceMetadata.js
 packages/lib/services/folderMirror/utils/mergeTrees.js
+packages/lib/services/folderMirror/utils/needsBinExtension.js
 packages/lib/services/folderMirror/utils/removeMirroredFolder.js
 packages/lib/services/folderMirror/utils/resourceToMetadataYml.js
 packages/lib/services/folderMirror/utils/statToItem.js
@@ -2188,6 +2189,7 @@ packages/lib/utils/credentialFiles.js
 packages/lib/utils/dom/makeSandboxedIframe.js
 packages/lib/utils/focusHandler.js
 packages/lib/utils/frontMatter.js
+packages/lib/utils/hasSafeFileExtension.js
 packages/lib/utils/ipc/RemoteMessenger.test.js
 packages/lib/utils/ipc/RemoteMessenger.js
 packages/lib/utils/ipc/TestMessenger.js
