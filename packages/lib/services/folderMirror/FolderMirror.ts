@@ -71,7 +71,6 @@ export default class {
 
 	private watcher_: DirectoryWatcher|null = null;
 	private modifyRemoteActions_: ActionListeners;
-	private modifyLocalActions_: ActionListeners;
 	private localTree_: ItemTree;
 	private remoteTree_: ItemTree;
 	private actionQueue_: AsyncActionQueue<ActionQueueEvent>;
@@ -113,9 +112,7 @@ export default class {
 			}
 		});
 
-		const onLocalAddOrUpdate = async (event: AddOrUpdateEvent, isNew: boolean, previousItem: FolderItem) => {
-			let item = event.item;
-
+		const onLocalAddOrUpdate = async (item: FolderItem, remotePath: string, isNew: boolean, previousItem: FolderItem) => {
 			// Don't save virtual items.
 			if (item.virtual) return { ...item };
 
@@ -138,12 +135,12 @@ export default class {
 			} else if (isNoteItem(item)) {
 				const toSave = {
 					...pickFieldsToSave(item, previousItem),
-					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body, event.path),
+					body: this.remoteLinkTracker_.convertLinkTypes(LinkType.IdLink, item.body, remotePath),
 				};
 				result = await Note.save(toSave, { isNew });
 			} else if (isResourceItem(item)) {
-				if (event.path.endsWith(resourceMetadataExtension)) {
-					logger.warn('Attempting to save a metadata file as a new local file. This is probably a mistake. Path:', event.path);
+				if (remotePath.endsWith(resourceMetadataExtension)) {
+					logger.warn('Attempting to save a metadata file as a new local file. This is probably a mistake. Path:', remotePath);
 				}
 
 				// The type isn't always known from the file's name. Set it first, since Resource.fullPath can depend on it.
@@ -159,8 +156,8 @@ export default class {
 				delete toSave.deleted_time;
 
 				const localPath = Resource.fullPath(item);
-				const remotePath = join(this.baseFilePath, event.path);
-				const remoteHash = await shim.fsDriver().md5File(remotePath);
+				const fullRemotePath = join(this.baseFilePath, remotePath);
+				const remoteHash = await shim.fsDriver().md5File(fullRemotePath);
 				let shouldCopyContent = true;
 				if (!isNew && await shim.fsDriver().exists(localPath)) {
 					const localHash = await shim.fsDriver().md5File(localPath);
@@ -179,9 +176,9 @@ export default class {
 				result = await Resource.save(toSave, { isNew }) as ResourceItem;
 
 				if (shouldCopyContent) {
-					debugLogger.debug('copy changed resource', remotePath, '->', localPath, 'item', result);
+					debugLogger.debug('copy changed resource', fullRemotePath, '->', localPath, 'item', result);
 
-					await shim.fsDriver().copy(remotePath, localPath);
+					await shim.fsDriver().copy(fullRemotePath, localPath);
 				}
 				this.resourceFileHashes_.set(result.id, remoteHash);
 
@@ -196,7 +193,7 @@ export default class {
 			return result;
 		};
 
-		this.modifyLocalActions_ = {
+		const modifyLocalFrom = (remotePath: string): ActionListeners => ({
 			onAdd: async (event) => {
 				// Determine if it's new or not -- the item could be coming from a
 				// different (unsynced) folder.
@@ -204,11 +201,11 @@ export default class {
 				const isNew = !item.id || !await BaseItem.loadItemById(item.id, { fields: ['id'] });
 				debugLogger.debug('onAdd', item.title, isNew ? '[new]' : '[update]');
 				// There's no previous item in the tree. Comparing with {} prevents empty fields from replacing values in the database.
-				return onLocalAddOrUpdate(event, isNew, {});
+				return onLocalAddOrUpdate(event.item, remotePath, isNew, {});
 			},
 			onUpdate: async (event) => {
 				debugLogger.debug('onUpdate', event.item.title);
-				const result = await onLocalAddOrUpdate(event, false, event.previousItem);
+				const result = await onLocalAddOrUpdate(event.item, remotePath, false, event.previousItem);
 
 				if (isResourceItem(event.item)) {
 					if (!isResourceItem(result)) {
@@ -251,7 +248,7 @@ export default class {
 					// No action needed -- resources don't have a parent ID.
 				}
 			},
-		};
+		});
 
 		const onRemoteAddOrUpdate = async ({ path, item }: AddOrUpdateEvent) => {
 			debugLogger.debug('remote.update', path);
@@ -348,7 +345,7 @@ export default class {
 			localTree: this.localTree_,
 			remoteTree: this.remoteTree_,
 			remoteLinkTracker: this.remoteLinkTracker_,
-			modifyLocalActions: this.modifyLocalActions_,
+			modifyLocalFrom,
 			modifyRemoteActions: this.modifyRemoteActions_,
 			resourceFileHashes: this.resourceFileHashes_,
 		};

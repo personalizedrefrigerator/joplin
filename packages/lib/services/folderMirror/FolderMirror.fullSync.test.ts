@@ -860,4 +860,52 @@ describe('FolderMirror.fullSync', () => {
 			expect(await fs.readFile(Resource.fullPath(await Resource.load(resource.id)), 'utf8')).toBe('Test');
 		}
 	});
+
+	test('should not mix up the content of resources with the same name', async () => {
+		const sourcePath = join(await createTempDir(), 'test.txt');
+		await fs.writeFile(sourcePath, 'From Joplin');
+		const joplinResource = await shim.createResourceFromPath(sourcePath);
+		await Note.save({ title: 'joplin', body: `[link](:/${joplinResource.id})`, parent_id: '' });
+
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, {
+			'resources/test.txt': 'From disk',
+			'disk.md': '[link](./resources/test.txt)',
+		});
+
+		for (let i = 0; i < 2; i++) {
+			await new FolderMirror(tempDir, '').fullSync();
+
+			const linkedContent = async (noteTitle: string) => {
+				const { body } = await Note.loadByTitle(noteTitle);
+				const [resourceId] = await Note.linkedResourceIds(body);
+				return await fs.readFile(Resource.fullPath(await Resource.load(resourceId)), 'utf8');
+			};
+			expect(await linkedContent('joplin')).toBe('From Joplin');
+			expect(await linkedContent('disk')).toBe('From disk');
+			expect(await directoryToPathRecord(tempDir)).toMatchObject({
+				'resources/test.txt': 'From disk',
+				'resources/test--1.txt': 'From Joplin',
+			});
+		}
+	});
+
+	test('should convert links in a new folder when a notebook with the same title exists', async () => {
+		const existingFolder = await Folder.save({ title: 'folder', parent_id: '' });
+		await Note.save({ title: 'target', body: 'From Joplin', parent_id: existingFolder.id });
+
+		const tempDir = await createTempDir();
+		await createFilesFromPathRecord(tempDir, {
+			'folder/source.md': '[link](./target.md)',
+			'folder/target.md': 'From disk',
+		});
+		await new FolderMirror(tempDir, '').fullSync();
+
+		const target = (await Note.all()).find(note => note.body === 'From disk');
+		expect(await Note.loadByTitle('source')).toMatchObject({
+			body: `[link](:/${target.id})`,
+			parent_id: target.parent_id,
+		});
+		expect(target.parent_id).not.toBe(existingFolder.id);
+	});
 });

@@ -12,7 +12,8 @@ interface MirrorContext {
 	readonly localTree: ItemTree;
 	readonly remoteTree: ItemTree;
 	readonly remoteLinkTracker: LinkTracker;
-	readonly modifyLocalActions: ActionListeners;
+	// `remotePath` is the location of the changed file. It can differ from the item's path in `localTree`.
+	readonly modifyLocalFrom: (remotePath: string)=> ActionListeners;
 	readonly modifyRemoteActions: ActionListeners;
 	readonly resourceFileHashes: ResourceFileHashes;
 }

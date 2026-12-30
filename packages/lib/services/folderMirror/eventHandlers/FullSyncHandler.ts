@@ -124,9 +124,9 @@ export default class FullSyncHandler {
 	}
 
 	private async mergeTrees_() {
-		const { localTree, remoteTree, modifyLocalActions, modifyRemoteActions, remoteLinkTracker } = this.context_;
+		const { localTree, remoteTree, modifyLocalFrom, modifyRemoteActions, remoteLinkTracker } = this.context_;
 		await mergeTrees(
-			localTree, remoteTree, modifyLocalActions, modifyRemoteActions,
+			localTree, remoteTree, modifyLocalFrom, modifyRemoteActions,
 			(path, item) => withIdLinks(remoteLinkTracker, path, item),
 		);
 	}

@@ -6,11 +6,13 @@ import { FolderItem } from '../types';
 import ItemTree, { ActionListeners, noOpActionListeners } from '../ItemTree';
 import { ModelType } from '../../../BaseModel';
 import BaseItem from '../../../models/BaseItem';
+import MirrorContext from '../eventHandlers/MirrorContext';
 
 type WithIdLinks = (path: string, item: FolderItem)=> FolderItem;
+type ModifyLocalFrom = MirrorContext['modifyLocalFrom'];
 
 const mergeTrees = async (
-	localTree: ItemTree, remoteTree: ItemTree, modifyLocal: ActionListeners, modifyRemote: ActionListeners, withIdLinks: WithIdLinks,
+	localTree: ItemTree, remoteTree: ItemTree, modifyLocalFrom: ModifyLocalFrom, modifyRemote: ActionListeners, withIdLinks: WithIdLinks,
 ) => {
 	const handledIds = new Set<string>();
 	for (const [localPath, localItem] of localTree.items()) {
@@ -30,7 +32,7 @@ const mergeTrees = async (
 				if (localItem.updated_time > remoteItem.updated_time) {
 					await remoteTree.updateAtPath(remotePath, localItem, modifyRemote);
 				} else {
-					await localTree.updateAtPath(localPath, remoteItem, modifyLocal);
+					await localTree.updateAtPath(localPath, remoteItem, modifyLocalFrom(remotePath));
 				}
 			}
 
@@ -42,7 +44,7 @@ const mergeTrees = async (
 					await remoteTree.moveToParent(id, localParentId, modifyRemote);
 				} else {
 					debugLogger.debug('moveLocal', localPath, '-> parent', remoteParentId);
-					await localTree.moveToParent(id, remoteParentId, modifyLocal);
+					await localTree.moveToParent(id, remoteParentId, modifyLocalFrom(remotePath));
 				}
 			} else if (localItem.type_ === ModelType.Folder && basename(remotePath) !== basename(localPath)) {
 				if (isLocalNewer) {
@@ -50,7 +52,7 @@ const mergeTrees = async (
 				} else {
 					const newLocalPath = join(dirname(localPath), basename(remotePath));
 					if (!localTree.hasPath(newLocalPath)) {
-						await localTree.move(localPath, newLocalPath, modifyLocal);
+						await localTree.move(localPath, newLocalPath, modifyLocalFrom(remotePath));
 					}
 				}
 			}
@@ -86,7 +88,7 @@ const mergeTrees = async (
 		} else if (!inLocalTree) {
 			// Don't pass `path` since we're updating the local tree: Folders with the same
 			// title can have different paths in each tree, so it may be in a different folder in localTree.
-			await localTree.processItem(null, remoteItem, modifyLocal);
+			await localTree.processItem(null, remoteItem, modifyLocalFrom(path));
 		} else {
 			localTree.checkRep_();
 			remoteTree.checkRep_();

@@ -52,11 +52,11 @@ export default class DatabaseEventHandler {
 
 			// Ensure that all links are database links so we can do a comparison
 			if (isNoteItem(localItem)) {
-				const path = this.context_.localTree.pathFromId(item.id);
+				// Links were loaded from the file, so use its path if possible.
+				const tree = this.context_.remoteTree.hasId(item.id) ? this.context_.remoteTree : this.context_.localTree;
+				const path = tree.pathFromId(item.id);
 				localItem = {
 					...localItem,
-					// Use remoteLinkTracker -- its paths are more likely to be accurate to
-					// the file system after a full sync has completed.
 					body: this.context_.remoteLinkTracker.convertLinkTypes(LinkType.IdLink, localItem.body, path),
 				};
 			}

@@ -139,7 +139,7 @@ export default class WatcherEventHandler {
 		// Add parent dirs
 		await this.handleFileAdd_(dirname(path));
 
-		item = await this.context_.localTree.processItem(null, item, this.context_.modifyLocalActions);
+		item = await this.context_.localTree.processItem(null, item, this.context_.modifyLocalFrom(path));
 
 		let writeToDisk = false;
 		if (item.type_ === ModelType.Folder) {
@@ -178,7 +178,7 @@ export default class WatcherEventHandler {
 		debugLogger.debug(`file for item (title: ${title}) no longer exists at ${path}. Delete`);
 
 		await this.context_.remoteTree.deleteAtPath(path, noOpActionListeners);
-		await this.context_.localTree.deleteItemAtId(id, this.context_.modifyLocalActions);
+		await this.context_.localTree.deleteItemAtId(id, this.context_.modifyLocalFrom(path));
 	}
 
 	private async handleFileChange_(path: string, item: FolderItem) {
@@ -194,7 +194,7 @@ export default class WatcherEventHandler {
 
 		const originalRemoteItem = this.context_.remoteTree.getAtId(item.id);
 
-		item = await this.context_.localTree.processItem(null, item, this.context_.modifyLocalActions);
+		item = await this.context_.localTree.processItem(null, item, this.context_.modifyLocalFrom(path));
 		await this.context_.remoteTree.processItem(path, item, noOpActionListeners);
 
 		// When a folder or note is renamed in its frontmatter, also update the filename.

@@ -1283,6 +1283,33 @@ describe('FolderMirroringService', () => {
 		expect(await directoryToPathRecord(tempDir)).toMatchObject(newFiles);
 	});
 
+	test('should not mix up the content of resources when a new file has the same name as an attachment', async () => {
+		const tempDir = await createTempDir();
+		const sourcePath = join(await createTempDir(), 'test.txt');
+		await fs.writeFile(sourcePath, 'From Joplin');
+		const note = await Note.save({ title: 'note', body: '', parent_id: '' });
+
+		using watcher = mockDirectoryWatcher();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		// The new file is reported after the attachment is mirrored
+		await createFilesFromPathRecord(tempDir, { 'resources/test.txt': 'From disk' });
+		await shim.attachFileToNote(note, sourcePath);
+		await mirror.waitForIdle();
+		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'resources', 'test.txt'));
+		await mirror.waitForIdle();
+		await fs.writeFile(join(tempDir, 'resources', 'test.txt'), 'Edited');
+		watcher.emit(DirectoryWatchEventType.Change, join(tempDir, 'resources', 'test.txt'));
+		await mirror.waitForIdle();
+
+		const contents = await Promise.all((await Resource.all()).map(resource => fs.readFile(Resource.fullPath(resource), 'utf8')));
+		expect(contents.sort()).toEqual(['Edited', 'From Joplin']);
+		expect(await directoryToPathRecord(tempDir)).toMatchObject({
+			'resources/test.txt': 'Edited',
+			'resources/test--1.txt': 'From Joplin',
+		});
+	});
+
 	test('should ignore changes to hidden files in subfolders', async () => {
 		const tempDir = await createTempDir();
 		const folder = await Folder.save({ title: 'folder', parent_id: '' });
