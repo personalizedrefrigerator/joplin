@@ -533,6 +533,8 @@ describe('FolderMirror.fullSync', () => {
 		await createFilesFromPathRecord(tempDir, {
 			'note.md': '---\ntitle: note\nid: notAnId\n---\n\nTest',
 			'folder/.folder.yml': 'title: folder\nid: another-bad-id',
+			'resources/test.txt': 'Test',
+			'resources/test.txt.metadata.yml': 'title: test\nid: ../../test',
 		});
 
 		const mirror = new FolderMirror(tempDir, '');
@@ -545,9 +547,14 @@ describe('FolderMirror.fullSync', () => {
 		const folder = await Folder.loadByTitle('folder');
 		expect(folder.id).toMatch(/^[a-z0-9]{32}$/);
 
+		const resource = await Resource.loadByTitle('test');
+		expect(resource.id).toMatch(/^[a-z0-9]{32}$/);
+
 		await verifyDirectoryMatches(tempDir, {
 			'note.md': `---\ntitle: note\nid: ${note.id}\n---\n\nTest`,
 			'folder/.folder.yml': `title: folder\nid: ${folder.id}\n`,
+			'resources/test.txt': 'Test',
+			'resources/test.txt.metadata.yml': `title: test\nid: ${resource.id}\n`,
 		});
 	});
 
@@ -773,6 +780,7 @@ describe('FolderMirror.fullSync', () => {
 
 	test.each([
 		{ title: '.a', expectedName: '%2ea' },
+		{ title: '..', expectedName: '%2e.' },
 		{ title: '', expectedName: 'Untitled' },
 	])('should not create hidden files for items with the title "$title"', async ({ title, expectedName }) => {
 		const folder = await Folder.save({ title, parent_id: '' });
@@ -822,5 +830,34 @@ describe('FolderMirror.fullSync', () => {
 		const resources = await Resource.all();
 		expect(resources).toMatchObject([{ mime: 'application/octet-stream' }]);
 		expect(await fs.readFile(Resource.fullPath(resources[0]), 'utf8')).toBe('Test');
+	});
+
+	test.each([
+		{ filename: '../../a.txt', expectedName: '%2e.%2f..%2fa.txt' },
+		{ filename: 'a/../../../a.txt', expectedName: 'a%2f..%2f..%2f..%2fa.txt' },
+		{ filename: 'a\\..\\..\\..\\a.txt', expectedName: 'a%5c..%5c..%5c..%5ca.txt' },
+		{ filename: '/a.txt', expectedName: '%2fa.txt' },
+		{ filename: '..', expectedName: '%2e..txt' },
+	])('should not write resources outside of the resources folder (filename: $filename)', async ({ filename, expectedName }) => {
+		const sourcePath = join(await createTempDir(), 'a.txt');
+		await fs.writeFile(sourcePath, 'Test');
+		const resource = await shim.createResourceFromPath(sourcePath);
+		// The filename can come from another user (e.g. through a shared folder)
+		await Resource.save({ id: resource.id, filename });
+		await Note.save({ title: 'note', body: `[link](:/${resource.id})`, parent_id: '' });
+
+		const parentDir = await createTempDir();
+		const mirrorDir = join(parentDir, 'parent', 'mirror');
+		await fs.mkdirp(mirrorDir);
+		for (let i = 0; i < 3; i++) {
+			await new FolderMirror(mirrorDir, '').fullSync();
+
+			expect(Object.keys(await directoryToPathRecord(parentDir)).sort()).toEqual([
+				'parent/mirror/note.md',
+				`parent/mirror/resources/${expectedName}`,
+				`parent/mirror/resources/${expectedName}.metadata.yml`,
+			]);
+			expect(await fs.readFile(Resource.fullPath(await Resource.load(resource.id)), 'utf8')).toBe('Test');
+		}
 	});
 });

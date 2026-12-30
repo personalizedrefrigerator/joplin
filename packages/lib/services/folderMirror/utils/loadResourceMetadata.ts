@@ -4,6 +4,7 @@ import * as yaml from 'js-yaml';
 import { ResourceEntity } from '../../database/types';
 import { basename, extname } from 'path';
 import debugLogger from './debugLogger';
+import isItemId from '../../../models/utils/isItemId';
 import { fromFilename as mimeFromFilename } from '../../../mime-utils';
 
 
@@ -41,7 +42,9 @@ const loadResourceMetadata = async (resourcePath: string): Promise<ResourceEntit
 		throw new Error('Expected metadata.id to be a string');
 	}
 
-	result.id = metadata.id;
+	if (isItemId(metadata.id)) {
+		result.id = metadata.id;
+	}
 
 	if ('title' in metadata) {
 		result.title = `${metadata.title}`;

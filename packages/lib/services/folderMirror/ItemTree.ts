@@ -5,7 +5,7 @@ import { ModelType } from '../../BaseModel';
 import time from '../../time';
 import { LinkTrackerWrapper } from './LinkTracker';
 import debugLogger from './utils/debugLogger';
-import encodeTitle from './utils/encodeTitle';
+import encodeTitle, { encodeCharacter } from './utils/encodeTitle';
 
 export interface AddOrUpdateEvent {
 	path: string;
@@ -150,8 +150,9 @@ export default class ItemTree {
 			// Duplicated items are given a --1, --2, --3 suffix. This is chosen over
 			// (1), (2), (3), because the latter make markdown link parsing more difficult.
 			filename = `${baseName}${counter ? `--${counter}` : ''}${extension}`;
-			// Hidden files are ignored when loading items from disk.
-			filename = filename.replace(/^\./, '%2e');
+			// - Hidden files are ignored when loading items from disk.
+			// - Security: A resource's `filename` can come from another user, and must not be able to move the item into a different folder.
+			filename = filename.replace(/^\.|[\\/]/g, encodeCharacter);
 			path = join(parentPath, filename);
 			counter++;
 		} while (!await isAvailable(path));
