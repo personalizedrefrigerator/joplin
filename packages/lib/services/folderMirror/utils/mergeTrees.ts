@@ -1,4 +1,4 @@
-import { basename, dirname, join } from 'path';
+import { basename, dirname, join } from 'path/posix';
 import { itemDiffFields } from '../constants';
 import fieldsMatch from './fieldsMatch';
 import debugLogger from './debugLogger';

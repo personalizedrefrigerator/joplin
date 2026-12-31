@@ -1,6 +1,5 @@
-import { dirname, join } from 'path/posix';
+import { dirname, extname, join, normalize } from 'path/posix';
 import { FolderItem, isNoteItem, isResourceItem } from './types';
-import { extname, normalize } from 'path';
 import { ModelType } from '../../BaseModel';
 import time from '../../time';
 import { LinkTrackerWrapper } from './LinkTracker';

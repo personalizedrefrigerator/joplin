@@ -1,4 +1,5 @@
-import { basename, dirname, extname, join, normalize } from 'path';
+import { basename, dirname, extname, join } from 'path';
+import { normalize } from 'path/posix';
 import { FolderItem } from '../types';
 import loadFolderInfo from './folderInfo/loadFolderInfo';
 import Folder from '../../../models/Folder';

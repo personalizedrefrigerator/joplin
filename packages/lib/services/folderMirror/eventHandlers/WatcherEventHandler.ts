@@ -1,5 +1,5 @@
 import Logger from '@joplin/utils/Logger';
-import { basename, dirname, join, relative } from 'path';
+import { basename, dirname, join, relative, sep } from 'path';
 import { ModelType } from '../../../BaseModel';
 import { DirectoryWatchEvent, DirectoryWatchEventType } from '../../../fs-driver-base';
 import shim from '../../../shim';
@@ -16,6 +16,9 @@ import statToItem from '../utils/statToItem';
 import withIdLinks from '../utils/withIdLinks';
 
 const logger = Logger.create('FolderMirror/WatcherEventHandler');
+
+// Trees always use "/". Don't use toForwardSlashes: On Linux and macOS, "\" is a valid character in file names.
+const toTreePath = (systemPath: string) => systemPath.split(sep).join('/');
 
 // Some files store the metadata of a folder or resource. Changes to these files are handled as changes to that item.
 const metadataPathToItemPath = (path: string) => {
@@ -37,7 +40,7 @@ export default class WatcherEventHandler {
 	public constructor(private context_: MirrorContext) {}
 
 	public async handle(event: DirectoryWatchEvent) {
-		const eventPath = relative(this.context_.baseFilePath, event.path);
+		const eventPath = toTreePath(relative(this.context_.baseFilePath, event.path));
 		if (!eventPath || eventPath === '.') return;
 
 		debugLogger.debug('event', event.type, eventPath);
