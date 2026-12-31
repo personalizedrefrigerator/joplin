@@ -4,7 +4,7 @@ import { ModelType } from '../../../BaseModel';
 import Note from '../../../models/Note';
 import { join } from 'path';
 import { NoteEntity } from '../../database/types';
-import { setupDatabaseAndSynchronizer, switchClient } from '../../../testing/test-utils';
+import { msleep, setupDatabaseAndSynchronizer, switchClient } from '../../../testing/test-utils';
 import reducer, { defaultState } from '../../../reducer';
 import { createStore } from 'redux';
 import BaseItem from '../../../models/BaseItem';
@@ -39,11 +39,16 @@ export const waitForNoteChange = (itemMatcher?: ShouldMatchItemCallback) => {
 export const waitForTestNoteToBeWritten = async (parentDir: string) => {
 	// Push a new writeFile task to the end of the action queue and wait for it.
 	const waitForActionsToComplete = waitForNoteChange(item => item.body === 'waitForActionsToComplete');
-	await fs.writeFile(join(parentDir, 'waitForQueue.md'), 'waitForActionsToComplete', 'utf8');
+	const notePath = join(parentDir, 'waitForQueue.md');
+	await fs.writeFile(notePath, 'waitForActionsToComplete', 'utf8');
 	await waitForActionsToComplete;
+	// The mirror adds the ID after saving the note. Removing the file before then could cause it to be created again.
+	while (!(await fs.readFile(notePath, 'utf8')).includes('id: ')) {
+		await msleep(10);
+	}
 
 	const waitForDeleteAction = waitForNoteChange(item => item.body === 'waitForActionsToComplete');
-	await fs.remove(join(parentDir, 'waitForQueue.md'));
+	await fs.remove(notePath);
 	await waitForDeleteAction;
 };
 

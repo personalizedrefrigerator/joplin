@@ -1,4 +1,4 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
 exports[`FolderMirroringService.notes should assign IDs to notes that lack them on an initial sync: should assign IDs to new notes written while watching 1`] = `
 {
@@ -20,7 +20,12 @@ id: 9e688c58a5487b8eaf69c9e1005ad0bf
 ---
 
 ",
-  "new.md": "New file with no ID",
+  "new.md": "---
+title: new
+id: 06eca1b437c7904cc3ce6546c8110110
+---
+
+New file with no ID",
   "test/.folder.yml": "title: test
 id: 8666683506aacd900bbd5a74ac4edf68
 ",

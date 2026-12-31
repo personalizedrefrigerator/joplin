@@ -11,6 +11,7 @@ import debugLogger from '../utils/debugLogger';
 import existsWithSameCase from '../utils/existsWithSameCase';
 import fieldsMatch from '../utils/fieldsMatch';
 import { folderInfoFileName } from '../utils/folderInfo';
+import insertNoteId from '../utils/insertNoteId';
 import statToItem from '../utils/statToItem';
 import withIdLinks from '../utils/withIdLinks';
 
@@ -210,7 +211,26 @@ export default class WatcherEventHandler {
 		}
 	}
 
+	// Without an ID, the next full sync would handle the file as a new note.
+	private async writeNoteId_(id: string) {
+		const path = join(this.context_.baseFilePath, this.context_.remoteTree.pathFromId(id));
+		if (!await shim.fsDriver().exists(path)) return;
+
+		const newContent = insertNoteId(await shim.fsDriver().readFile(path, 'utf8'), this.context_.remoteTree.getAtId(id));
+		if (newContent) {
+			await shim.fsDriver().writeFile(path, newContent, 'utf8');
+		} else {
+			debugLogger.debug('Unable to add ID to file', path);
+		}
+	}
+
 	private async handleFileAddOrChange_(eventType: DirectoryWatchEventType.Add|DirectoryWatchEventType.Change, path: string, item: FolderItem) {
+		const isMissingNoteId = isNoteItem(item) && !item.id;
+		if (isMissingNoteId && this.context_.remoteTree.hasPath(path)) {
+			// The ID may have been removed by an external editor that didn't reload the file after the ID was added.
+			item = { ...item, id: this.context_.remoteTree.idAtPath(path) };
+		}
+
 		const hasDifferentId = item.id && this.context_.remoteTree.hasPath(path) && this.context_.remoteTree.idAtPath(path) !== item.id;
 		if (hasDifferentId && !isFolderItem(item)) {
 			if (await this.fileOnDiskHasSameId_(item.id, path)) {
@@ -236,6 +256,10 @@ export default class WatcherEventHandler {
 			await this.handleFileAdd_(path, item);
 		} else {
 			await this.handleFileChange_(path, item);
+		}
+
+		if (isMissingNoteId) {
+			await this.writeNoteId_(item.id ?? this.context_.remoteTree.idAtPath(path));
 		}
 	}
 }

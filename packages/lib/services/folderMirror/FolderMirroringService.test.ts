@@ -716,6 +716,54 @@ describe('FolderMirroringService', () => {
 		expect(linkedIds).toEqual([resource.id]);
 	});
 
+	test('should not duplicate a note that was added while mirroring after restarting', async () => {
+		const tempDir = await createTempDir();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		await fs.writeFile(join(tempDir, 'note.md'), '---\ntitle: note\ntags:\n  - test\n---\n\nTest');
+		await waitForTestNoteToBeWritten(tempDir);
+		await mirror.waitForIdle();
+
+		const note = await Note.loadByTitle('note');
+		expect(await directoryToPathRecord(tempDir)).toEqual({
+			// Should preserve unsupported front matter
+			'note.md': `---\nid: ${note.id}\ntitle: note\ntags:\n  - test\n---\n\nTest`,
+		});
+
+		await FolderMirroringService.instance().reset();
+		await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		expect(Object.keys(await directoryToPathRecord(tempDir))).toEqual(['note.md']);
+		expect((await Note.all()).filter(n => !n.deleted_time)).toMatchObject([{ id: note.id, title: 'note', body: 'Test' }]);
+	});
+
+	test.each([
+		{ label: 'change', events: [DirectoryWatchEventType.Change] },
+		{ label: 'replacement', events: [DirectoryWatchEventType.Unlink, DirectoryWatchEventType.Add] },
+	])('should add the ID again if removed by an external editor (reported as a $label)', async ({ events }) => {
+		using watcher = mockDirectoryWatcher();
+		const tempDir = await createTempDir();
+		const mirror = await FolderMirroringService.instance().mirrorFolder(tempDir, '');
+
+		const notePath = join(tempDir, 'note.md');
+		const saveFile = async (content: string, events: DirectoryWatchEventType[]) => {
+			await fs.writeFile(notePath, content);
+			for (const event of events) watcher.emit(event, notePath);
+			await mirror.waitForIdle();
+		};
+
+		await saveFile('First', [DirectoryWatchEventType.Add]);
+		const { id } = await Note.loadByTitle('note');
+
+		for (const content of ['Second', 'Second', 'Third']) {
+			await saveFile(content, events);
+			expect(await Note.all()).toMatchObject([{ id, title: 'note', body: content, deleted_time: 0 }]);
+			expect(await directoryToPathRecord(tempDir)).toEqual({
+				'note.md': `---\ntitle: note\nid: ${id}\n---\n\n${content}`,
+			});
+		}
+	});
+
 	test('should add .bin to a potentially harmful file when its content is changed in Joplin', async () => {
 		const tempDir = await createTempDir();
 		await createFilesFromPathRecord(tempDir, {
@@ -1345,7 +1393,9 @@ describe('FolderMirroringService', () => {
 		watcher.emit(DirectoryWatchEventType.Add, join(tempDir, 'new', 'note in folder.md'));
 		await mirror.waitForIdle();
 		expect((await Note.all()).map(note => note.body)).toEqual(expect.arrayContaining(['New note', 'New note in folder']));
-		expect(await directoryToPathRecord(tempDir)).toMatchObject(newFiles);
+		// IDs are added to new notes
+		const expectedFiles = Object.entries(newFiles).map(([path, content]) => [path, expect.stringContaining(content)]);
+		expect(await directoryToPathRecord(tempDir)).toMatchObject(Object.fromEntries(expectedFiles));
 	});
 
 	test('should not mix up the content of resources when a new file has the same name as an attachment', async () => {
